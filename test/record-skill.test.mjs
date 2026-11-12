@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { commitAll, fullInstall, git, has, makeRepo, read, runInstaller, write } from './helpers.mjs';
+
+const SKILL = '.claude/skills/implementation-record/SKILL.md';
+const INDEX = 'docs/implementation/README.md';
+
+test('full mode installs the record skill and the index', () => {
+  const repo = fullInstall();
+  assert.ok(has(repo, SKILL), 'skill missing');
+  assert.ok(has(repo, INDEX), 'index missing');
+  const skill = read(repo, SKILL);
+  assert.match(skill, /^---\nname: implementation-record\ndescription: .+\n---\n/);
+  for (const heading of [
+    '**Built:**', '**Method:**', '**Decisions and deviations:**', '**Data and sources:**',
+    '**Verification:**', '**Open items:**', '## Summary', '## Questions this record answers',
+  ]) {
+    assert.ok(skill.includes(heading), `skill lacks ${heading}`);
+  }
+  for (const phrase of ['Not recorded', 'reconstructed', 'docs/implementation/<slice>.md', '[docs-ok]']) {
+    assert.ok(skill.includes(phrase), `skill lacks ${phrase}`);
+  }
+  assert.match(read(repo, INDEX), /\| Slice \| Status \| Dates \| Record \|/);
+});
+
+test('the installer reports the record skill and folder in its diagnostics', () => {
+  const repo = makeRepo();
+  const r = runInstaller(repo, ['--full', '--vcs', 'none']);
+  assert.match(r.out, /PASS\] skill: implementation-record/);
+  assert.match(r.out, /PASS\] implementation records/);
+});
+
+test('a fresh minimal install has neither the skill nor the record folder', () => {
+  const repo = makeRepo();
+  const r = runInstaller(repo, ['--minimal', '--vcs', 'none']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!has(repo, SKILL));
+  assert.ok(!has(repo, 'docs/implementation'));
+});
+
+test('switching to minimal removes the skill and keeps the records', () => {
+  const repo = fullInstall();
+  write(repo, 'docs/implementation/s1.md', '# S1\n');
+  commitAll(repo, 'a record');
+  const r = runInstaller(repo, ['--minimal']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!has(repo, SKILL), 'skill should be removed in minimal mode');
+  assert.ok(has(repo, INDEX), 'index is the user\'s file and must stay');
+  assert.equal(read(repo, 'docs/implementation/s1.md'), '# S1\n');
+});
+
+test('an edited record index survives a re-run', () => {
+  const repo = fullInstall();
+  write(repo, INDEX, '# My index\n');
+  commitAll(repo, 'edit index');
+  runInstaller(repo, ['--vcs', 'github']); // same provider as the first run, or new CI files appear
+  assert.equal(read(repo, INDEX), '# My index\n');
+  assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
+test('the hybrid skill routes to the record and carries the adopted rules', () => {
+  const repo = fullInstall();
+  const skill = read(repo, '.claude/skills/hybrid-workflow/SKILL.md');
+  const step = (n) => skill.slice(skill.indexOf(`\n${n}. **`), skill.indexOf(`\n${n + 1}. **`));
+  assert.match(step(3), /execution mode/);
+  assert.match(step(3), /reads or maps real data/);
+  assert.match(step(4), /implementation-record section/);
+  assert.match(step(4), /measured durations/);
+  assert.match(step(5), /\*\*Mode\.\*\*/);
+  assert.match(step(5), /\*\*Real data\.\*\*/);
+  assert.match(step(5), /background with a log file/);
+  assert.match(step(5), /`implementation-record` skill/);
+  assert.match(step(8), /docs\/implementation\/<slice>\.md/);
+  assert.match(step(9), /`implementation-record`/);
+});

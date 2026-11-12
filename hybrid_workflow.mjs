@@ -152,7 +152,7 @@ const USAGE = `Usage: node hybrid_workflow.mjs [options]
   -h, --help          Show this help
 
 Managed files (refreshed on every run):
-  .claude/skills/{hybrid-workflow,architecture-sync,compound-learnings}
+  .claude/skills/{hybrid-workflow,architecture-sync,compound-learnings,implementation-record}
   .claude/agents/*-reviewer.md, .claude/hooks/*.mjs, tools/quality-gate.mjs,
   docs/workflow/HOW_TO_RUN.md, and the index block inside CLAUDE.md`;
 
@@ -345,7 +345,7 @@ if (GLOBAL) {
   if (missing.length) note('ACTION', `${missing.length} shared rule(s) missing on this machine: run  node hybrid_workflow.mjs --global`);
   else ok('RULES', '~/.claude/rules present on this machine');
 }
-const OWN_SKILLS = ['hybrid-workflow', 'architecture-sync', 'compound-learnings'];
+const OWN_SKILLS = ['hybrid-workflow', 'architecture-sync', 'compound-learnings', 'implementation-record'];
 if (MINIMAL) {
   // Remove only what this installer manages; VENDORED.json stays so --full restores the same pin.
   for (const sk of [...OWN_SKILLS, ...Object.keys(VENDOR.skills)]) {
@@ -357,6 +357,7 @@ if (MINIMAL) {
   writeManaged(path.join(SKILLS_DIR, 'hybrid-workflow', 'SKILL.md'), TPL_SKILL_HYBRID());
   writeManaged(path.join(SKILLS_DIR, 'architecture-sync', 'SKILL.md'), TPL_SKILL_ARCH());
   writeManaged(path.join(SKILLS_DIR, 'compound-learnings', 'SKILL.md'), TPL_SKILL_COMPOUND());
+  writeManaged(path.join(SKILLS_DIR, 'implementation-record', 'SKILL.md'), TPL_SKILL_IMPLREC());
 }
 
 if (!GLOBAL) {
@@ -449,6 +450,7 @@ if (!GLOBAL) {
   // ----------------------------------------------------------------------------
   step(6, 'Writing learning loop and documentation...');
   if (!MINIMAL) writeOnce(path.join('docs', 'LESSONS.md'), TPL_LESSONS());
+  if (!MINIMAL) writeOnce(path.join('docs', 'implementation', 'README.md'), TPL_IMPL_README());
   writeOnce(path.join('docs', 'standards', 'README.md'), TPL_STD_README());
   writeOnce(path.join('docs', 'standards', 'core.md'), TPL_STD_CORE());
   writeOnce(path.join('docs', 'standards', 'forecasting.md'), TPL_STD_FORECASTING());
@@ -681,7 +683,7 @@ const check = (label, test) => {
 };
 
 if (!MINIMAL) {
-  for (const s of [...Object.keys(VENDOR.skills), 'hybrid-workflow', 'architecture-sync', 'compound-learnings']) {
+  for (const s of [...Object.keys(VENDOR.skills), ...OWN_SKILLS]) {
     check(`skill: ${s}`, () => exists(path.join(SKILLS_DIR, s, 'SKILL.md')));
   }
 }
@@ -702,6 +704,7 @@ if (!GLOBAL) {
   check('covariate contract template', () => exists('docs/standards/templates/covariate_contracts_template.py'));
   check('standards', () => exists('docs/standards/README.md') && exists('docs/standards/core.md'));
   if (!MINIMAL) check('learning loop (LESSONS, ADRs)', () => exists('docs/LESSONS.md') && isDir('docs/adr'));
+  if (!MINIMAL) check('implementation records', () => isDir('docs/implementation'));
   if (PILOT) check('pilot kit', () => exists('docs/pilot/pilot-log.csv') && exists('tools/pilot-report.mjs'));
   check('hybrid plugins match mode', () => {
     const ep = (readJson('.claude/settings.json') || {}).enabledPlugins || {};
@@ -797,18 +800,22 @@ When unsure, ask the user which tier. Default to M.
 
 1. **Recall.** Read \`docs/LESSONS.md\` and the ADRs in \`docs/adr/\` for the area you touch. \`core.md\` and the project's declared domain standards are already in context through \`CLAUDE.md\`; check \`docs/standards/README.md\` and read any other domain file this task also touches. When the task crosses domains, apply the domain-interface rules in \`core.md\`. Put every relevant lesson and rule into the spec as an explicit constraint.
 2. **Design.** Superpowers \`brainstorming\` → spec in \`docs/superpowers/specs/\`. Look up third-party library APIs with Context7 instead of recalling them. The user approves the spec **and the acceptance tests** before planning.
-3. **Plan.** Superpowers \`writing-plans\` → \`docs/superpowers/plans/\`. Optional: \`/to-tickets\` publishes the tasks to the configured GitHub/GitLab tracker.
-4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and every 3 to 4 tasks during execution. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
+3. **Plan.** Superpowers \`writing-plans\` → \`docs/superpowers/plans/\`. Optional: \`/to-tickets\` publishes the tasks to the configured GitHub/GitLab tracker. The plan's header states the execution mode (\`executing-plans\` or \`subagent-driven-development\`) and marks each task that reads or maps real data.
+4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and every 3 to 4 tasks during execution. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
 5. **Execute.** Superpowers \`executing-plans\` (M) or \`subagent-driven-development\` (L) with \`test-driven-development\`. Run \`node tools/quality-gate.mjs --quick\` before each commit.
    - **One reviewer per task.** In \`subagent-driven-development\`, dispatch one reviewer per task that applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Still review after every task.
    - **Model per role.** Implementers and per-task reviewers: \`sonnet\`. Tasks the plan marks as hard (numerics, units, periods, solver logic): \`opus\` implementer. Final branch review: \`opus\`. Mechanical scans and searches: \`haiku\`. When writing the plan, mark each hard task.
+   - **Mode.** Follow the execution mode in the plan's header; ask the user before changing it.
+   - **Real data.** For a task the plan marks as reading or mapping real data, run it against the real data and report the spec's reconciliation checks before review.
+   - **Long runs.** Start any run expected to take more than a few minutes in the background with a log file. Estimate from a measured duration, or say that none exists.
+   - **Record.** After each task's review passes and its fixes are committed, run the \`implementation-record\` skill to append the task's section, and commit it before the next task.
 6. **Simplify.** L: run the \`code-simplifier\` agent on files changed in this branch only. M: optional. Tests must still pass afterwards.
 7. **Architecture sync.** Run the \`architecture-sync\` skill.
 8. **Review.** Superpowers \`requesting-code-review\` covers spec compliance and code quality. In parallel, dispatch only the specialists the diff needs:
    - \`ml-correctness-reviewer\`: diff touches data loading, cleaning or validation, features, splits, training, evaluation, forecasting, optimization, or OCR.
    - \`security-reviewer\`: diff touches auth, secrets, network or file I/O, deserialization, subprocess, SQL, dependencies, or CI.
-   Fix blockers and majors. Note every non-obvious finding for step 10.
-9. **Verify.** Commit, then run the full gate \`node tools/quality-gate.mjs\`. This is the evidence for \`verification-before-completion\`. Then \`finishing-a-development-branch\`.
+   Fix blockers and majors. Note every non-obvious finding for step 10. The final branch review also checks \`docs/implementation/<slice>.md\` against the branch diff: every task has a section, and no section claims what the diff does not show.
+9. **Verify.** Run the \`implementation-record\` skill to write the slice summary and questions. Commit, then run the full gate \`node tools/quality-gate.mjs\`. This is the evidence for \`verification-before-completion\`. Then \`finishing-a-development-branch\`.
 10. **Compound.** Run the \`compound-learnings\` skill. Required for L, recommended for M.
 
 Use \`/handoff\` when a session ends mid-plan outside a reset point.
@@ -823,6 +830,81 @@ Enforced by \`.claude/hooks/git-safety.mjs\`:
 - You may open the PR/MR (\`gh pr create\`, \`glab mr create\`). Never merge it: no \`gh pr merge\`, \`glab mr merge\`, or local merge into a protected branch. The user reviews and merges.
 - After the user merges: \`git switch main && git pull --ff-only\`, then \`git branch -d <feature-branch>\`.
 - Never force-push, use \`--no-verify\`, \`reset --hard\`, \`clean -f\`, or \`branch -D\`. If one is truly needed, stop and ask the user to run it.
+`;
+}
+
+function TPL_SKILL_IMPLREC() {
+  return `---
+name: implementation-record
+description: Use after a task's review passes, at the end of a slice, or to document a slice that was finished earlier. Writes what was actually built into docs/implementation/<slice>.md so a new team member or an outside reviewer can understand it without reading the code history.
+---
+
+# Implementation Record
+
+One file per slice: \`docs/implementation/<slice>.md\`, where \`<slice>\` is the plan's file name without its date. The record owns one thing: what was built. It links to the spec, the plan and the ADRs; it never restates them.
+
+## 1. Append a task section (after each task's review passes)
+
+Write from the task's diff, the ledger in \`.superpowers/sdd/\` and the review result. An implementer's own report is not a source. Create the file from the header in section 2 if it does not exist.
+
+\`\`\`markdown
+## Task N: <title>  (YYYY-MM-DD, commits abc1234..def5678)
+**Built:** what exists now and where (modules, config, CLI), in two to five lines.
+**Method:** how it works, in plain words; formulas or rules only where a reader would ask.
+**Decisions and deviations:** rulings made during the task and anything that differs from the plan, each with its ID and reason.
+**Data and sources:** inputs read, with snapshot dates and source names.
+**Verification:** the commands run and their results; review findings that were fixed.
+**Open items:** what is left, with its register ID if it has one.
+\`\`\`
+
+- Write "None" under a heading with nothing to report, so a reader can tell "nothing" from "forgotten".
+- Give evidence a reader can check: a commit, a file path, a command and its result.
+- Commit the section before the next task starts: \`docs(impl): <slice> task N\`.
+- Name the last recorded task in the resume note at each reset point.
+
+## 2. Close the slice (before the full gate)
+
+Fill the top of the file, set the status to \`complete\`, and add or update the slice's row in \`docs/implementation/README.md\`.
+
+\`\`\`markdown
+# <Slice name>: implementation record
+
+- Spec: <link> · Plan: <link> · ADRs: <links> · Branch / PR: <name, number>
+- Status: in progress | complete (YYYY-MM-DD) | reconstructed (YYYY-MM-DD)
+
+## Summary
+150 to 300 words, plain language, no task numbers: what the slice does, what it reads and writes, the key assumptions and decisions by ID, what was checked and the result, known limits.
+
+## Questions this record answers
+Five to ten questions an outside reader is likely to ask, each with a one-line answer and a link to the section, spec paragraph or decision that backs it.
+\`\`\`
+
+## 3. Reconstruct a finished slice
+
+Use the same structure, filled from the spec, plan, ADRs, registers, \`docs/LESSONS.md\`, the merged PR and \`git log\`.
+
+- Status is \`reconstructed (date)\`; list the sources in the header.
+- Follow the plan's tasks. Where commits do not map to one task, group tasks under one heading with the commit range.
+- Under **Verification**, report only what a source shows. Where nothing shows a check was run, write "Not recorded".
+- Tie every claim to a commit hash or a document section. Do not infer intent.
+
+## Rules
+
+- Tier S tasks write no record; add \`[docs-ok]\` to the commit message if the \`impl-record\` gate check warns.
+- Link with paths relative to the record's own folder, so the links also work in the built documentation site.
+- The final branch review checks the record against the branch diff: every task has a section, and no section claims what the diff does not show.
+`;
+}
+
+function TPL_IMPL_README() {
+  return `# Implementation records
+
+What each slice of work actually built: one file per slice, one section per task, with the method, the decisions and deviations, the data used, how it was verified and what is left open. Each record starts with a plain-language summary and the questions it answers, for readers who were not part of the work.
+
+The \`implementation-record\` skill maintains these files. Specs say what was intended and ADRs say why a structure was chosen; the record says what exists.
+
+| Slice | Status | Dates | Record |
+|---|---|---|---|
 `;
 }
 
