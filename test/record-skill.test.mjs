@@ -24,6 +24,16 @@ test('full mode installs the record skill and the index', () => {
   assert.match(read(repo, INDEX), /\| Slice \| Status \| Dates \| Record \|/);
 });
 
+test('the task template renders as a list, one item per field', () => {
+  // Consecutive "**Field:** text" lines with no list marker collapse into one paragraph
+  // when the Markdown is rendered.
+  const skill = read(fullInstall(), SKILL);
+  for (const field of ['Built', 'Method', 'Decisions and deviations', 'Data and sources', 'Verification', 'Open items']) {
+    assert.match(skill, new RegExp(`^- \\*\\*${field}:\\*\\* `, 'm'), `${field} is not a list item`);
+  }
+  assert.match(skill, /\(YYYY-MM-DD, commits abc1234\.\.def5678\)\n\n- \*\*Built:\*\*/);
+});
+
 test('the installer reports the record skill and folder in its diagnostics', () => {
   const repo = makeRepo();
   const r = runInstaller(repo, ['--full', '--vcs', 'none']);

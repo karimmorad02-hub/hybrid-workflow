@@ -875,15 +875,17 @@ Write from the task's diff, the ledger in \`.superpowers/sdd/\` and the review r
 
 \`\`\`markdown
 ## Task N: <title>  (YYYY-MM-DD, commits abc1234..def5678)
-**Built:** what exists now and where (modules, config, CLI), in two to five lines.
-**Method:** how it works, in plain words; formulas or rules only where a reader would ask.
-**Decisions and deviations:** rulings made during the task and anything that differs from the plan, each with its ID and reason.
-**Data and sources:** inputs read, with snapshot dates and source names.
-**Verification:** the commands run and their results; review findings that were fixed.
-**Open items:** what is left, with its register ID if it has one.
+
+- **Built:** what exists now and where (modules, config, CLI), in two to five lines.
+- **Method:** how it works, in plain words; formulas or rules only where a reader would ask.
+- **Decisions and deviations:** rulings made during the task and anything that differs from the plan, each with its ID and reason.
+- **Data and sources:** inputs read, with snapshot dates and source names.
+- **Verification:** the commands run and their results; review findings that were fixed.
+- **Open items:** what is left, with its register ID if it has one.
 \`\`\`
 
-- Write "None" under a heading with nothing to report, so a reader can tell "nothing" from "forgotten".
+- Keep the six fields as list items, in this order. Without the list markers they render as one run-on paragraph.
+- Write "None" for a field with nothing to report, so a reader can tell "nothing" from "forgotten".
 - Give evidence a reader can check: a commit, a file path, a command and its result.
 - Commit the section before the next task starts: \`docs(impl): <slice> task N\`.
 - Name the last recorded task in the resume note at each reset point.
