@@ -36,6 +36,22 @@ test('the task template renders as a list, one item per field', () => {
   assert.doesNotMatch(skill, /^#+ .*\S {2,}\S/m, 'a heading in the template has a double space');
 });
 
+test('the skill makes caveats a required part of the outward-facing text', () => {
+  // Reconstructed records stated results while leaving out exceptions, waivers and failed
+  // checks that their sources disclosed. The skill has to ask for them explicitly.
+  const skill = read(fullInstall(), SKILL);
+  assert.match(skill, /^## Known limits and caveats$/m, 'the slice header lacks a caveats section');
+  for (const phrase of [
+    'full statement of every decision, assumption and open item',
+    'disclosed exception',
+    'Say "fails" when a check fails',
+    'where it comes from',
+    'caveats left out',
+  ]) {
+    assert.ok(skill.includes(phrase), `skill lacks: ${phrase}`);
+  }
+});
+
 test('the installer reports the record skill and folder in its diagnostics', () => {
   const repo = makeRepo();
   const r = runInstaller(repo, ['--full', '--vcs', 'none']);

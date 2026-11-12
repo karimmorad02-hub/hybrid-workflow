@@ -905,7 +905,17 @@ Fill the top of the file, set the status to \`complete\`, and add or update the 
 
 ## Questions this record answers
 Five to ten questions an outside reader is likely to ask, each with a one-line answer and a link to the section, spec paragraph or decision that backs it.
+
+## Known limits and caveats
+One line per limit, exception, assumption, waiver or failed check that a source states and that the Summary or an answer depends on, each with its ID or source.
 \`\`\`
+
+The Summary and the answers are the part other people quote, so they must not read better than the sources:
+
+- Before writing an answer, read the full statement of every decision, assumption and open item it relies on, and carry its exceptions. A rule stated without its disclosed exception is an error.
+- Say "fails" when a check fails, and "waived" when a check passes only through a waiver. Do not describe a failed check by what it uses or why.
+- Label each result by where it comes from: this slice's built output, a pull request's report, or exploratory work. Do not restate a reported result as one you verified.
+- Keep the Summary inside its length by pointing to the caveats section, not by dropping caveats.
 
 ## 3. Reconstruct a finished slice
 
@@ -915,6 +925,9 @@ Use the same structure, filled from the spec, plan, ADRs, registers, \`docs/LESS
 - Follow the plan's tasks. Where commits do not map to one task, group tasks under one heading with the commit range.
 - Under **Verification**, report only what a source shows. Where nothing shows a check was run, write "Not recorded".
 - Tie every claim to a commit hash or a document section. Do not infer intent.
+- Attribute a change to a commit from its diff, not from its message: a message often names work that an earlier commit did.
+- Have someone who did not write the record check it twice: a sample of commit-level claims against git, and the Summary and every answer against the registers and pull request descriptions for caveats left out. The second fault is the more common one, and the more harmful.
+- State the result of that check in the record's header, including how many sampled claims needed correction.
 
 ## Rules
 
