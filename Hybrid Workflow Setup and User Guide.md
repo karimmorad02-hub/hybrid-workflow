@@ -1,6 +1,6 @@
 # Hybrid Workflow: Setup and User Guide
 
-Oct 8, 2026 · updated Oct 11, 2026 · @Karim Morad
+Oct 8, 2026 · updated Nov 12, 2026 · @Karim Morad
 
 ## Overview
 
@@ -17,7 +17,9 @@ Each job has exactly one owner:
 | Issue slicing, session handoff | Matt Pocock skills `to-tickets`, `handoff` (vendored at a pinned commit) |
 | Specialist review | `ml-correctness-reviewer` and `security-reviewer` agents |
 | Learning loop | `compound-learnings` skill, `docs/LESSONS.md`, `docs/standards/`, `docs/adr/` |
-| Lint, format, types, tests, dependency audit, security scan, secrets, architecture | `tools/quality-gate.mjs` |
+| What was actually built, slice by slice | `implementation-record` skill, `docs/implementation/` |
+| Browsable documentation site | Zensical, built from `docs/` |
+| Lint, format, types, tests, dependency audit, security scan, secrets, architecture, records, docs build | `tools/quality-gate.mjs` |
 | Git safety and push gating | `.claude/hooks/git-safety.mjs` |
 | Large-file read guard | `.claude/hooks/read-guard.mjs` |
 
@@ -39,7 +41,9 @@ Install uv with `curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS or Li
 
 ## Installation
 
-Keep one master copy of the installer, for example `~/tools/hybrid_workflow.mjs` (Windows: `C:\Users\<you>\tools\`), so every repo runs the same version. For company repos that teammates also run, keep a copy in a shared tools repo.
+Keep one master copy of the installer under version control, so every repo runs the same version and every change to it is recorded. The master is the `hybrid-workflow` folder (a git repository holding `hybrid_workflow.mjs`, this guide and the installer's tests); the commands below write its path as `~/tools/hybrid_workflow.mjs`. For company repos that teammates also run, share that repository rather than a loose copy of the file.
+
+Change the installer on a branch, test first: `npm test` in its folder runs it inside throwaway repositories and a throwaway home folder.
 
 ### Once per machine
 
@@ -49,7 +53,9 @@ claude plugin install superpowers@claude-plugins-official
 claude plugin install code-simplifier@claude-plugins-official
 ```
 
-`--global` installs the workflow skills into `~/.claude/skills` and your shared working rules into `~/.claude/rules` (`buildable_at_every_commit`, `fewer_coupled_transforms`, `surface_semantic_conflicts`, `context7`). A rule you edited locally is kept; `--global --force` replaces it.
+`--global` installs the workflow skills into `~/.claude/skills` and your shared working rules into `~/.claude/rules` (`buildable_at_every_commit`, `fewer_coupled_transforms`, `surface_semantic_conflicts`, `context7`, `verify_before_reporting`). A rule you edited locally is kept; `--global --force` replaces it.
+
+The two scopes are separate. `--global` is the one place for rules that every project on the machine shares. The per-repo run (`--local`, which is also what a run with no scope flag does) writes that project's own files, and a project's own rules stay in its `.claude/rules/`. The two flags cannot be combined in one run.
 
 ### Once per repo, from a terminal
 
@@ -102,6 +108,7 @@ Use full mode for long-lived product code and minimal mode for small, throwaway 
 | Covariate contract test template | yes | yes |
 | Workflow skills, Superpowers, code-simplifier | no | yes |
 | Reviewer agents (ML correctness, security) | no | yes |
+| Implementation records and the documentation site | no | yes |
 | Architecture model and drift checks | no | yes |
 | `LESSONS.md`, ADRs, Context7 | no | yes |
 | Context loaded per session (before domains) | \~1,700 tokens | \~2,300 tokens plus Superpowers descriptions |
@@ -160,16 +167,18 @@ Start any non-trivial task by asking Claude to use the `hybrid-workflow` skill (
 2. **Design** with Superpowers `brainstorming`; you approve the spec and its acceptance tests.
 3. **Plan** with `writing-plans`; optionally publish the tasks with `/to-tickets`.
 4. **Reset** after the spec, after the plan and every 3 to 4 tasks (see below).
-5. **Execute** test-first, running the quick gate before each commit.
+5. **Execute** test-first, running the quick gate before each commit. After each task's review passes, the `implementation-record` skill appends that task's section to `docs/implementation/<slice>.md`.
 6. **Simplify** with `code-simplifier` (required for L, optional for M).
 7. **Sync architecture** with the `architecture-sync` skill.
-8. **Review** with `requesting-code-review` plus the specialist reviewers the diff needs.
-9. **Verify** by committing, running the full gate, then finishing the branch.
+8. **Review** with `requesting-code-review` plus the specialist reviewers the diff needs. The final review also checks the implementation record against the branch diff.
+9. **Verify** by writing the slice summary, committing, running the full gate, then finishing the branch.
 10. **Compound** lessons with `compound-learnings` (required for L, recommended for M).
 
 **Resets.** At each reset point Claude writes a short resume note to `.superpowers/sdd/<slice>/resume.md` (branch, last commit, next task, open findings, pointing to the spec and plan rather than repeating them) and asks you to run `/clear`. Start the next session with "resume from `<path>`". Short sessions cost fewer tokens per turn and avoid compaction; the plan on disk stays the source of truth.
 
 **Execution.** In `subagent-driven-development`, one reviewer per task applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Models by role: `sonnet` for implementers and per-task reviewers, `opus` for tasks the plan marks as hard (numerics, units, periods, solver logic) and for the final branch review, `haiku` for mechanical scans and searches. The plan marks each hard task.
+
+**Plans and runs.** The plan's header states how it will be executed (inline or with subagents), and Claude asks before changing that. The plan also marks the tasks that read or map real data; those are run against the real data, with the spec's own reconciliation checks, before review. Runs longer than a few minutes start in the background with a log file, and time estimates quote a measured duration or say that none exists.
 
 **Reading, in every tier.** Claude sends searches across more than a few files to an `Explore` subagent, so only its conclusion enters the context, and reads large files by section (Grep, then Read with offset and limit). The read-guard hook enforces this (see Quality gate).
 
@@ -184,6 +193,7 @@ node tools/quality-gate.mjs                 # full gate (10–50 s); records a p
 node tools/quality-gate.mjs --quick         # lint, format, drift, ignored sources, context budget (about 1–3 s)
 node tools/quality-gate.mjs --only tests,types
 node tools/quality-gate.mjs --drift         # architecture drift report only
+node tools/quality-gate.mjs --docs-build    # build the documentation site into site/
 ```
 
 | Check | Tool | Catches |
@@ -200,6 +210,10 @@ node tools/quality-gate.mjs --drift         # architecture drift report only
 | `except-hygiene` | ruff | Exceptions swallowed without logging or re-raising |
 | `ignored-sources` | built in | Code hidden by `.gitignore` |
 | `context-budget` | built in | Warns when `CLAUDE.md`, its `@` imports and unscoped `.claude/rules` files exceed `contextBudget.maxKB` (30 KB) |
+| `impl-record` | built in | Source files changed on the branch with no change under `docs/implementation/` |
+| `docs-build` | Zensical | A documentation site that fails to build, or has a broken link |
+
+`impl-record` and `docs-build` run in the full gate and CI only, and start as warnings.
 
 Each check has a level in `tools/quality-gate.config.json`: `error` blocks, `warn` reports, `off` skips. New repos start strict; repos with existing code start lenient (lint, format, types and security scan as warnings) so they do not fail on day one. Tighten levels as the code improves. Tool versions are pinned in the same file, and re-running the installer adds new checks to an existing config without changing your levels.
 
@@ -247,6 +261,37 @@ The system architecture lives as code in `docs/architecture/*.c4` (LikeC4) and i
 
 Replace the starter model with your real system on day one. In minimal mode there is no model and both architecture checks skip themselves.
 
+## Implementation records
+
+Specs say what was intended and ADRs say why a structure was chosen. The implementation record says what was built, so that you in six months, a teammate taking over, or an outside reviewer can understand the work without reading the commit history.
+
+- **One file per slice:** `docs/implementation/<slice>.md`, indexed in `docs/implementation/README.md`.
+- **One section per task,** appended by the `implementation-record` skill after the task's review passes: what was built, the method, decisions and deviations from the plan, data and sources, verification, open items. A heading with nothing to report says "None".
+- **Written from evidence:** the diff, the session ledger and the review result. The implementer's own report is not a source.
+- **A summary on top,** written when the slice ends: 150 to 300 words in plain language, then the questions the record answers, each with a one-line answer and a link to what backs it.
+- **Older slices can be reconstructed** from their spec, plan, ADRs and git history. A reconstructed record says so, ties each claim to a commit or a document section, and writes "Not recorded" where no source shows that a check was run.
+
+The record links to the spec, the plan and the ADRs and never restates them. Tier S tasks write no record.
+
+The `impl-record` check warns when source files changed on a branch and nothing under `docs/implementation/` did. For a small fix that needs no record, put `[docs-ok]` in a commit message. The check only sees that the record changed; whether every task has a section, and whether a section is accurate, is checked by the final branch review. Change which files count as source under `implRecord.sourcePatterns` in the gate config.
+
+## Documentation site
+
+The `docs/` folder builds into a searchable site with [Zensical](https://zensical.org), so specs, records, ADRs, research notes and standards can be browsed and searched in one place.
+
+```bash
+uvx zensical@0.0.73 serve                    # live preview; use the version under versions.zensical
+node tools/quality-gate.mjs --docs-build     # build into site/
+```
+
+- **Files you own:** `zensical.toml` (site settings) and `docs/index.md` (landing page), each created once. A repo that already has `mkdocs.yml` gets neither.
+- **Plans** are built, so links from specs to plans work, but they are hidden from the navigation because they go stale once their slice ends.
+- **Not committed, not published:** `site/` is git-ignored. CI builds the site and attaches it as the `docs-site` artifact for 14 days. Hosting it anywhere is your decision; check who may see the content first.
+- **Broken links:** the `docs-build` check builds in strict mode and reports a broken link as a warning. `--docs-build` is not strict, so the site is still produced.
+- **Links inside `docs/`** should be relative to the file they are in. A path from the repo root works in neither the site nor on GitHub.
+
+Zensical is a young tool with frequent releases. The version is pinned in the gate config; raise it deliberately and rebuild.
+
 ## Learning loop
 
 Every lesson has exactly one home, so nothing is learned twice and nothing bloats `CLAUDE.md`. After each M or L task, the `compound-learnings` skill routes new lessons and promotes any lesson seen twice.
@@ -266,7 +311,8 @@ The principle: lessons that recur become rules; rules that are mechanical become
 
 ### Files you own and edit
 
-- `docs/LESSONS.md`, `docs/standards/*.md`, `docs/adr/*.md`, `docs/architecture/*.c4`: maintained by Claude, reviewed by you.
+- `docs/LESSONS.md`, `docs/standards/*.md`, `docs/adr/*.md`, `docs/architecture/*.c4`, `docs/implementation/*.md`: maintained by Claude, reviewed by you.
+- `zensical.toml` and `docs/index.md`: the documentation site's settings and landing page.
 - `tools/quality-gate.config.json`: check levels, tool versions, drift patterns, domains and folder mappings, read-guard and context-budget thresholds.
 - `CLAUDE.md` outside the marked block, `pyproject.toml`, CI files, `.claude/settings.json`, `.mcp.json`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`.
 
@@ -298,7 +344,8 @@ Re-run the installer any time; it is idempotent. It refreshes the files it manag
 | --- | --- |
 | `tools/quality-gate.mjs`, `tools/pilot-report.mjs` | `tools/quality-gate.config.json` (new keys merged in) |
 | `.claude/hooks/*.mjs` | `docs/standards/*.md`, `docs/LESSONS.md`, `docs/adr/*` |
-| `.claude/skills/{hybrid-workflow, architecture-sync, compound-learnings}` | `docs/architecture/model.c4` |
+| `.claude/skills/{hybrid-workflow, architecture-sync, compound-learnings, implementation-record}` | `docs/architecture/model.c4` |
+| | `docs/implementation/*`, `zensical.toml`, `docs/index.md` |
 | `.claude/agents/*-reviewer.md` | CI files, `pyproject.toml`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md` |
 | `docs/workflow/HOW_TO_RUN.md` | `CLAUDE.md` outside the marked block |
 | The index block inside `CLAUDE.md`, `.claude/rules/hybrid-standards-*.md` | `.claude/settings.json`, `.mcp.json` (keys merged in) |
@@ -356,6 +403,10 @@ Two follow-ups for AIC:
 
 **Claude's Read was denied as too large.** The read-guard hook works as intended: Claude should Grep for the section and Read it with offset and limit. Raise `readGuard.maxKB` in the gate config if the limit is too tight for the repo.
 
+**`impl-record` warns on a small fix.** Source files changed on the branch without a record change. For a typo or one-line fix, add `[docs-ok]` to a commit message. For real work, run the `implementation-record` skill and commit the section.
+
+**`docs-build` warns.** The site failed to build in strict mode, usually because of a broken link; the gate output names the file and line. Fix the link, or run `node tools/quality-gate.mjs --docs-build` to see the full build output.
+
 **`context-budget` warns.** The files loaded every session are over budget. Move detail from `CLAUDE.md` into `docs/`, or scope a standard or rule to the folders it applies to (`standards.paths` in the gate config, or `paths:` frontmatter in a `.claude/rules` file).
 
 ## Command reference
@@ -363,7 +414,8 @@ Two follow-ups for AIC:
 | Command | What it does |
 | --- | --- |
 | `node hybrid_workflow.mjs` | Set up or refresh the current repo (keeps its remembered mode) |
-| `--global` | Install skills to `~/.claude/skills` and rules to `~/.claude/rules`; once per machine |
+| `--local` | The same per-repo run, named explicitly; cannot be combined with `--global` |
+| `--global` | Install skills to `~/.claude/skills` and the rules shared by all projects to `~/.claude/rules`; once per machine |
 | `--full` / `--minimal` | Switch mode; remembered per repo |
 | `--domains a,b` | Standards loaded every session; `--domains none` clears |
 | `--vcs github\|gitlab\|both\|none` | Which CI to generate (default: detected from `origin`) |
@@ -375,6 +427,9 @@ Two follow-ups for AIC:
 | `node tools/quality-gate.mjs --quick` | Fast checks before each commit, including the context budget |
 | `node tools/quality-gate.mjs --only a,b` | Run selected checks |
 | `node tools/quality-gate.mjs --drift` | Architecture drift report |
+| `node tools/quality-gate.mjs --docs-build` | Build the documentation site into `site/` |
+| `uvx zensical@<version> serve` | Live preview of the documentation site |
+| `npm test` (in the installer's folder) | Run the installer's own tests |
 | `node tools/pilot-report.mjs` | Pilot summary and verdict |
 | `npx likec4 start docs/architecture` | Live architecture preview |
 | `/memory`, `/hooks` | In Claude Code: show loaded memory and rules, and registered hooks |

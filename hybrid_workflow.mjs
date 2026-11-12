@@ -12,11 +12,16 @@
 //   Context7 (MCP) ......... current library docs
 //   LikeC4 ................. architecture as code, validation, CI diagrams
 //   Pocock skills .......... to-tickets, handoff (vendored at a pinned commit)
+//   Zensical ............... documentation site built from docs/
 //   This repo .............. tiering, quality gate, git safety, drift, specialist
-//                            reviewers, and the learning loop
+//                            reviewers, implementation records, and the learning loop
 //
-// Usage: node hybrid_workflow.mjs [--global] [--force] [--vcs github|gitlab|both|none]
-//                                 [--update-skills] [--help]
+// Usage: node hybrid_workflow.mjs [--local | --global] [--full | --minimal] [--force]
+//                                 [--vcs github|gitlab|both|none] [--domains a,b]
+//                                 [--pilot] [--update-skills] [--help]
+//
+// This file is self-contained on purpose: templates are embedded so it can be copied
+// and run with Node alone. Tests live next to it in test/ (npm test).
 // ==============================================================================
 
 import { spawnSync } from 'node:child_process';
@@ -1846,7 +1851,9 @@ One workflow for every repo (GitHub or GitLab), built from free, open-source par
 | Issue slicing, session handoff | Matt Pocock skills \`to-tickets\`, \`handoff\` (vendored, pinned) |
 | Specialist review | \`ml-correctness-reviewer\`, \`security-reviewer\` agents |
 | Learning loop | \`compound-learnings\` skill, \`docs/LESSONS.md\`, \`docs/standards/\`, \`docs/adr/\` |
-| Checks (lint, format, types, tests, audit, SAST, secrets, architecture, drift) | \`tools/quality-gate.mjs\` |
+| What was actually built, slice by slice | \`implementation-record\` skill, \`docs/implementation/\` |
+| Browsable documentation site | Zensical, built from \`docs/\` |
+| Checks (lint, format, types, tests, audit, SAST, secrets, architecture, drift, records, docs build) | \`tools/quality-gate.mjs\` |
 | Git safety and push gating | \`.claude/hooks/git-safety.mjs\` |
 | Large-file read guard | \`.claude/hooks/read-guard.mjs\` |
 
@@ -1856,8 +1863,9 @@ Requirements: Git, Node.js 18+ (22.22+ for LikeC4 locally), [uv](https://docs.as
 
 \`\`\`bash
 node hybrid_workflow.mjs                 # set up / update this repo (Windows, macOS, Linux)
+node hybrid_workflow.mjs --local         # the same per-repo run, named explicitly
 node hybrid_workflow.mjs --vcs gitlab    # force CI provider: github | gitlab | both | none
-node hybrid_workflow.mjs --global        # install the skills into ~/.claude/skills only
+node hybrid_workflow.mjs --global        # once per machine: shared skills and rules, no repo files
 node hybrid_workflow.mjs --update-skills # re-vendor third-party skills at the latest upstream commit
 node hybrid_workflow.mjs --domains forecasting,energy  # standards loaded every session in this project
 node hybrid_workflow.mjs --minimal       # deterministic layer only (switch back with --full)
@@ -1871,7 +1879,7 @@ Once per machine, install the shared skills and rules into your home folder:
 node hybrid_workflow.mjs --global        # ~/.claude/skills and ~/.claude/rules
 \`\`\`
 
-The rules in \`~/.claude/rules/\` apply to every project on that machine and are never copied into repos: \`buildable_at_every_commit\`, \`fewer_coupled_transforms\`, \`surface_semantic_conflicts\`, \`context7\`. A rule you have edited locally is kept; \`--global --force\` replaces it with the installer's copy.
+The rules in \`~/.claude/rules/\` are the one place for rules shared by every project on that machine, and are never copied into repos: \`buildable_at_every_commit\`, \`fewer_coupled_transforms\`, \`surface_semantic_conflicts\`, \`context7\`, \`verify_before_reporting\`. Rules for one project stay in that repo's \`.claude/rules/\`. A rule you have edited locally is kept; \`--global --force\` replaces it with the installer's copy.
 
 Then, once per machine, inside Claude Code:
 
@@ -1890,6 +1898,7 @@ Once per repo: run \`/setup-matt-pocock-skills\` to choose the issue tracker (Gi
 | \`core.md\` and declared domain standards, covariate test template | yes | yes |
 | Workflow skills, Superpowers, code-simplifier, reviewer agents | no | yes |
 | Architecture model and drift checks, LESSONS.md, ADRs, Context7 | no | yes |
+| Implementation records and the documentation site | no | yes |
 
 Minimal is for small, throwaway or exploratory repos. The mode is remembered in \`tools/quality-gate.config.json\` (\`workflow.mode\`), so plain re-runs keep it. Switching to minimal removes only what the installer manages (its skills, agents and plugin enablement); your own files stay. Use \`--pilot\` to measure which mode pays off: see \`docs/pilot/README.md\`.
 
@@ -1898,10 +1907,12 @@ Minimal is for small, throwaway or exploratory repos. The mode is remembered in 
 Start any non-trivial task by asking Claude to use the \`hybrid-workflow\` skill. It picks a tier:
 
 - **S (small):** edit → \`node tools/quality-gate.mjs --quick\` → commit.
-- **M (feature):** recall lessons → design (spec + acceptance tests approved by you) → plan → execute with TDD → simplify (optional) → architecture sync → review → full gate → finish branch → compound learnings.
+- **M (feature):** recall lessons → design (spec + acceptance tests approved by you) → plan → execute with TDD, writing an implementation-record section after each task → simplify (optional) → architecture sync → review → slice summary → full gate → finish branch → compound learnings.
 - **L (major):** same as M with subagent execution, a required simplify pass and an ADR.
 
 Claude stops for a reset after the spec, after the plan and every 3 to 4 tasks: it writes a resume note and asks you to run \`/clear\`. Short sessions cost fewer tokens per turn and avoid compaction.
+
+The plan's header states how it is executed (inline or with subagents) and marks the tasks that read real data; those tasks are run against the real data before review. Long runs start in the background with a log file, and time estimates quote a measured duration.
 
 Your two decisions that matter most: approving the spec, and approving the acceptance tests. Everything after that is checked by machines.
 
@@ -1936,9 +1947,10 @@ node tools/quality-gate.mjs            # full gate; on success records a push st
 node tools/quality-gate.mjs --quick    # lint, format, drift (seconds)
 node tools/quality-gate.mjs --only tests,types
 node tools/quality-gate.mjs --drift    # architecture drift report
+node tools/quality-gate.mjs --docs-build   # build the documentation site into site/
 \`\`\`
 
-Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable packages), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), and \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default).
+Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable packages), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default), \`impl-record\` (source files changed on the branch with no change under \`docs/implementation/\`) and \`docs-build\` (the documentation site fails to build, or has a broken link). The last two run in the full gate and CI only, and start as warnings.
 
 The \`read-guard\` hook denies Claude a whole-file Read of any text file above \`readGuard.maxKB\` (80 KB by default) and tells it to Grep for the section and Read with offset and limit instead. Images, PDFs and notebooks are exempt. Reads of \`*.parquet\` and \`*.sqlite\` are denied outright; inspect them with code.
 
@@ -1951,7 +1963,29 @@ Checks, levels (\`error\`, \`warn\`, \`off\`) and pinned tool versions live in \
 - CI warns when Dockerfiles, compose files, Kubernetes/Helm/Terraform, dependency manifests, or new service directories change without a \`.c4\` change. Acknowledge non-architectural changes with \`[arch-ok]\` in a commit message.
 - Diagrams are built in CI and attached as the \`architecture-diagrams\` artifact. Never commit exported images.
 
-## 6. Standards and learning loop
+## 6. Implementation records and the documentation site
+
+Specs say what was intended and ADRs say why a structure was chosen. The implementation record says what was built.
+
+- One file per slice: \`docs/implementation/<slice>.md\`, indexed in \`docs/implementation/README.md\`.
+- After each task's review passes, the \`implementation-record\` skill appends a section: what was built, the method, decisions and deviations from the plan, data and sources, verification, open items. It is written from the diff and the review, not from the implementer's own report.
+- When the slice ends, the skill adds a plain-language summary and the questions the record answers, for readers who were not part of the work.
+- A slice finished before records existed can be reconstructed from its spec, plan, ADRs and git history. Reconstructed records say so, and write "Not recorded" where no source shows a check was run.
+- The \`impl-record\` check warns when source files changed on a branch without a record change. For a small fix that needs none, put \`[docs-ok]\` in a commit message. The check cannot tell whether every task has a section; the final branch review does that.
+
+The \`docs/\` folder also builds into a searchable site with [Zensical](https://zensical.org):
+
+\`\`\`bash
+uvx zensical@<version> serve                 # live preview (version: versions.zensical in the gate config)
+node tools/quality-gate.mjs --docs-build     # build into site/
+\`\`\`
+
+- Settings live in \`zensical.toml\`; the landing page is \`docs/index.md\`. Both are yours to edit. A repo that already has \`mkdocs.yml\` gets neither.
+- Plans are built, so links to them work, but they are hidden from the navigation because they go stale.
+- \`site/\` is git-ignored. CI builds the site and attaches it as the \`docs-site\` artifact. It is never published: hosting it anywhere is your decision.
+- The \`docs-build\` check builds in strict mode, so a broken link shows as a warning; \`--docs-build\` still produces the site.
+
+## 7. Standards and learning loop
 
 Standards live in \`docs/standards/\`, split by domain so Claude reads only what a task needs:
 
@@ -2001,9 +2035,9 @@ For forecasting models, copy \`docs/standards/templates/covariate_contracts_temp
 
 After each M/L task, the \`compound-learnings\` skill routes new lessons and promotes \`LESSONS.md\` entries seen twice. Keep \`docs/standards/\` as a master copy you sync across repos.
 
-## 7. Updating
+## 8. Updating
 
-Re-run \`node hybrid_workflow.mjs\` to refresh managed files (skills, hooks, gate script, this manual). Files you are expected to edit (config, lessons, standards, ADRs, CI, README) are never overwritten without \`--force\`.
+Re-run \`node hybrid_workflow.mjs\` to refresh managed files (skills, hooks, gate script, this manual). Files you are expected to edit (config, lessons, standards, ADRs, implementation records, \`zensical.toml\`, \`docs/index.md\`, CI, README) are never overwritten without \`--force\`.
 
 Third-party skills are vendored at a pinned commit (see \`.claude/skills/VENDORED.json\`). To update: \`node hybrid_workflow.mjs --update-skills\`, review \`git diff .claude/skills\`, then commit.
 `;
@@ -2231,6 +2265,7 @@ function TPL_CLAUDE_BLOCK() {
 - Before planning, read \`docs/LESSONS.md\`, then \`docs/standards/README.md\` and the standards files it routes to for this task.
 - Quality gate: \`node tools/quality-gate.mjs\` (full) or \`--quick\` (lint, format, drift). Settings: \`tools/quality-gate.config.json\`.
 - Architecture: \`docs/architecture/*.c4\` (LikeC4). Keep it in sync with the \`architecture-sync\` skill. Decisions: \`docs/adr/\`.
+- Implementation records: \`docs/implementation/\` says what each slice built. Append a section after each task with the \`implementation-record\` skill.
 - Git: work on feature branches only. Push after the full gate passes on the committed state, as a separate \`git push\`. Open PRs/MRs but never merge them; the user merges. Never force-push.
 - Python: use \`uv\` for environments and running tools (\`uv add\`, \`uv run\`). Never \`pip install\` into the system interpreter.
 `;
