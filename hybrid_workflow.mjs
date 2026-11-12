@@ -34,6 +34,7 @@ const PINS = {
   pytest: '9.1.1',
   'pip-audit': '2.10.1',
   bandit: '1.9.4',
+  zensical: '0.0.73',
 };
 const UV_VERSION = '0.12.23';
 const GITLEAKS_VERSION = '8.30.1';
@@ -259,7 +260,7 @@ if (GLOBAL) {
 
   const gi = exists('.gitignore') ? fs.readFileSync('.gitignore', 'utf8') : '';
   const lines = gi.split(/\r?\n/);
-  const wanted = ['.venv/', '__pycache__/', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', 'dist-arch/', 'node_modules/', '.env'];
+  const wanted = ['.venv/', '__pycache__/', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', 'dist-arch/', 'site/', 'node_modules/', '.env'];
   const missing = wanted.filter((e) => !lines.includes(e));
   if (missing.length) {
     const sep = gi === '' || gi.endsWith('\n') ? '' : '\n';
@@ -487,6 +488,17 @@ if (!GLOBAL) {
   if (PILOT || exists(path.join('docs', 'pilot', 'pilot-log.csv'))) {
     writeManaged(path.join('tools', 'pilot-report.mjs'), TPL_PILOT_REPORT());
   }
+  // Documentation site (Zensical). Written last in this step so the landing page can link
+  // to the files created above. Both files are yours after the first run.
+  if (!MINIMAL) {
+    if (exists('mkdocs.yml')) {
+      note('KEEP', 'mkdocs.yml found: this repo already has a docs site config, so no zensical.toml or docs/index.md was written.');
+    } else {
+      const siteName = path.basename(process.cwd());
+      writeOnce('zensical.toml', TPL_ZENSICAL(siteName));
+      writeOnce(path.join('docs', 'index.md'), TPL_DOCS_INDEX(siteName));
+    }
+  }
 
   // ----------------------------------------------------------------------------
   // 7. Quality gate & CI
@@ -518,6 +530,7 @@ if (!GLOBAL) {
       'ignored-sources': { level: 'warn', builtin: 'ignored-sources' },
       'context-budget': { level: 'warn', builtin: 'context-budget' },
       'impl-record': { level: 'warn', builtin: 'impl-record' },
+      'docs-build': { level: 'warn', requires: 'zensical.toml', cmd: 'uvx zensical@{zensical} build --clean --strict', install: uvHint },
     },
     implRecord: {
       $comment: 'impl-record check: source changes committed on a branch should come with a change under dir (implementation-record skill). ackToken in a commit message acknowledges a small fix.',
@@ -707,6 +720,7 @@ if (!GLOBAL) {
     check('Context7 MCP', () => fs.readFileSync('.mcp.json', 'utf8').includes('context7'));
   }
   check('quality gate + config', () => exists('tools/quality-gate.mjs') && exists('tools/quality-gate.config.json'));
+  if (!MINIMAL) check('docs site config', () => exists('zensical.toml') || exists('mkdocs.yml'));
   if (!MINIMAL) check('architecture model', () => exists('docs/architecture/model.c4'));
   check('covariate contract template', () => exists('docs/standards/templates/covariate_contracts_template.py'));
   check('standards', () => exists('docs/standards/README.md') && exists('docs/standards/core.md'));
@@ -912,6 +926,50 @@ The \`implementation-record\` skill maintains these files. Specs say what was in
 
 | Slice | Status | Dates | Record |
 |---|---|---|---|
+`;
+}
+
+function TPL_ZENSICAL(siteName) {
+  return `# Documentation site, built from docs/ with Zensical (https://zensical.org).
+# Created once by hybrid_workflow.mjs; this file is yours to edit.
+#
+#   Preview:  uvx zensical@<version> serve      (version: versions.zensical in tools/quality-gate.config.json)
+#   Build:    node tools/quality-gate.mjs --docs-build
+#
+# The site is written to site/, which is git-ignored. CI attaches it as the docs-site artifact.
+
+[project]
+site_name = ${JSON.stringify(siteName)}
+docs_dir = "docs"
+site_dir = "site"
+
+# Left out of the site.
+exclude_docs = """
+standards/templates/
+"""
+
+# Built, so links to them resolve, but hidden from the navigation: plans go stale once their slice ends.
+not_in_nav = """
+superpowers/plans/
+"""
+`;
+}
+
+function TPL_DOCS_INDEX(siteName) {
+  const links = [
+    ['implementation/README.md', 'Implementation records', 'what each slice of work actually built, how it works and how it was checked'],
+    ['adr/0001-adopt-hybrid-workflow.md', 'Decision records', 'structural decisions and the alternatives considered; the rest are listed in the navigation'],
+    ['standards/README.md', 'Standards', 'the rules this project follows for data, models and code'],
+    ['LESSONS.md', 'Lessons', 'recent project-specific lessons, read before planning'],
+    ['workflow/HOW_TO_RUN.md', 'Workflow manual', 'how work is designed, built, reviewed and merged here'],
+  ].filter(([file]) => exists(path.join('docs', file)));
+  return `# ${siteName} documentation
+
+This site is built from the \`docs/\` folder of the repository. Created once by \`hybrid_workflow.mjs\`; this page is yours to edit.
+
+${links.map(([file, title, what]) => `- [${title}](${file}): ${what}.`).join('\n')}
+
+Design specs, research notes and the architecture model, where the project has them, are listed in the navigation.
 `;
 }
 
@@ -1294,6 +1352,7 @@ function TPL_GATE() {
 //   node tools/quality-gate.mjs --drift         architecture drift report only
 //   node tools/quality-gate.mjs --fix <file>    format + autofix one Python file (used by hook)
 //   node tools/quality-gate.mjs --arch-build d  build LikeC4 static site into directory d
+//   node tools/quality-gate.mjs --docs-build    build the documentation site (Zensical) into site/
 //   --ci                    CI mode: missing tools fail, GitHub annotations
 //   --base <ref>            compare against this ref (default: DRIFT_BASE env, then main/master)
 //   --warn-exit-code <n>    exit with n when only warnings occurred (GitLab allow_failure)
@@ -1345,6 +1404,9 @@ function git(...a) {
   const r = run(['git', ...a]);
   return r.code === 0 ? r.out.trim() : null;
 }
+
+// Some tools colour their output even when it is piped; keep logs readable.
+const stripAnsi = (s) => s.replace(/\\x1b\\[[0-9;]*[A-Za-z]/g, '');
 
 function loadConfig() {
   if (!fs.existsSync(CONFIG_PATH)) {
@@ -1620,6 +1682,17 @@ if (has('--arch-build')) {
   process.exit(r.code);
 }
 
+if (has('--docs-build')) {
+  // Builds the documentation site into site_dir from zensical.toml. Not strict, so the site
+  // is produced even with a broken link; the docs-build check reports those.
+  if (!fs.existsSync('zensical.toml')) { console.log('No zensical.toml; nothing to build.'); process.exit(0); }
+  const tool = versions.zensical ? \`zensical@\${versions.zensical}\` : 'zensical';
+  const r = run(['uvx', tool, 'build', '--clean']);
+  if (r.missing) { console.error(red('uv is not installed (https://docs.astral.sh/uv/); cannot build the documentation site.')); process.exit(1); }
+  process.stdout.write(stripAnsi(r.out).split(/\\r?\\n/).slice(-15).join('\\n') + '\\n');
+  process.exit(r.code);
+}
+
 if (has('--drift')) {
   const d = drift();
   console.log(d.lines.join('\\n'));
@@ -1676,7 +1749,7 @@ for (const [name, check] of Object.entries(cfg.checks || {})) {
 
 // Show output of failing / warning checks.
 for (const r of results.filter((x) => (x.status === 'fail' || x.status === 'warn') && x.output)) {
-  const lines = r.output.split(/\\r?\\n/).filter((l) => !/^npm warn/i.test(l));
+  const lines = (color ? r.output : stripAnsi(r.output)).split(/\\r?\\n/).filter((l) => !/^npm warn/i.test(l));
   const shown = CI ? lines : lines.slice(-40);
   console.log(\`\\n\${r.status === 'fail' ? red(\`── \${r.name}\`) : yellow(\`── \${r.name}\`)}\`);
   console.log(shown.join('\\n'));
@@ -2066,6 +2139,25 @@ jobs:
           path: dist-arch
           if-no-files-found: ignore
           retention-days: 14
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v10.2.0  # setup-uv publishes no floating major tags
+        with:
+          version: "{{UV}}"
+      - name: Build documentation site (artifact, never committed or published)
+        run: node tools/quality-gate.mjs --docs-build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs-site
+          path: site
+          if-no-files-found: ignore
+          retention-days: 14
 `;
 }
 
@@ -2108,6 +2200,22 @@ hybrid-architecture:
     expire_in: 14 days
     paths:
       - dist-arch/
+
+hybrid-docs:
+  extends: .hybrid-base
+  stage: test
+  variables:
+    UV_VERSION: "{{UV}}"
+  before_script:
+    - curl -LsSf "https://astral.sh/uv/\${UV_VERSION}/install.sh" | sh
+    - export PATH="$HOME/.local/bin:$PATH"
+  script:
+    - node tools/quality-gate.mjs --docs-build
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - site/
 `;
 }
 

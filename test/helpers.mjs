@@ -67,10 +67,15 @@ export function makeRepo({ python = false, onMain = false, defaultBranch = 'main
 }
 
 function run(file, args, cwd, env) {
+  const merged = { ...process.env, ...GIT_ENV };
+  if ('PATH' in env) {
+    // Windows names the variable "Path"; drop every spelling so the override is the only one.
+    for (const k of Object.keys(merged)) if (k.toUpperCase() === 'PATH') delete merged[k];
+  }
   const r = spawnSync(process.execPath, [file, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, ...GIT_ENV, ...env },
+    env: { ...merged, ...env },
     maxBuffer: 64 * 1024 * 1024,
   });
   return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };

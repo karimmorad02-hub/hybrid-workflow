@@ -120,6 +120,8 @@ test('merging into an existing config adds the new keys and changes no level', (
   const after = JSON.parse(read(repo, 'tools/quality-gate.config.json'));
 
   assert.deepEqual(after.checks['impl-record'], { level: 'warn', builtin: 'impl-record' });
+  assert.equal(after.checks['docs-build'].level, 'warn');
+  assert.equal(after.versions.zensical, '0.0.73');
   assert.equal(after.implRecord.dir, 'docs/implementation');
   assert.equal(after.implRecord.ackToken, '[docs-ok]');
   assert.ok(new RegExp(after.implRecord.sourcePatterns[0]).test('packages/sep-core/src/sep_core/units.py'));
