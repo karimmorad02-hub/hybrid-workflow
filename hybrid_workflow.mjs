@@ -59,6 +59,7 @@ const GLOBAL_RULES = {
   'fewer_coupled_transforms.md': TPL_RULE_TRANSFORMS,
   'surface_semantic_conflicts.md': TPL_RULE_SEMANTIC,
   'context7.md': TPL_RULE_CONTEXT7,
+  'verify_before_reporting.md': TPL_RULE_VERIFY,
 };
 const RULES_DIR = path.join(os.homedir(), '.claude', 'rules');
 
@@ -136,6 +137,7 @@ function readJson(p) {
 const USAGE = `Usage: node hybrid_workflow.mjs [options]
 
   (no options)        Set up / update the hybrid workflow in the current repository
+  --local             The same per-repo run, named explicitly (project files and rules only)
   --vcs <provider>    CI to generate: github | gitlab | both | none (default: detect from origin)
   --minimal           Deterministic layer only: gate, hooks, CI, core standards. No workflow skills,
                       agents or plugins. Remembered per repo; switch back with --full
@@ -143,8 +145,8 @@ const USAGE = `Usage: node hybrid_workflow.mjs [options]
   --pilot             Add the pilot kit: docs/pilot/ log + protocol, tools/pilot-report.mjs
   --domains <list>    Standards loaded every session, e.g. forecasting,energy (or none).
                       Stored in tools/quality-gate.config.json under standards.domains
-  --global            Install skills into ~/.claude/skills and rules into ~/.claude/rules
-                      (once per machine; no repo files)
+  --global            Install skills into ~/.claude/skills and the rules shared by all projects
+                      into ~/.claude/rules (once per machine; no repo files)
   --update-skills     Re-vendor third-party skills at the latest upstream commit (review the diff!)
   --force             Regenerate files you normally own (config, docs, CI) if they exist
   -h, --help          Show this help
@@ -155,6 +157,7 @@ Managed files (refreshed on every run):
   docs/workflow/HOW_TO_RUN.md, and the index block inside CLAUDE.md`;
 
 let GLOBAL = false;
+let LOCAL = false; // explicit name for the default per-repo run
 let FORCE = false;
 let UPDATE_SKILLS = false;
 let VCS = '';
@@ -165,6 +168,7 @@ const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i];
   if (a === '--global') GLOBAL = true;
+  else if (a === '--local') LOCAL = true;
   else if (a === '--force') FORCE = true;
   else if (a === '--update-skills') UPDATE_SKILLS = true;
   else if (a === '--vcs') VCS = (argv[++i] || '').toLowerCase();
@@ -175,6 +179,7 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (a === '-h' || a === '--help') { console.log(USAGE); process.exit(0); }
   else { console.error(red(`Unknown option: ${a}`)); console.log(USAGE); process.exit(1); }
 }
+if (LOCAL && GLOBAL) fail('--local and --global cannot be combined: run them one after the other.');
 if (VCS && !['github', 'gitlab', 'both', 'none'].includes(VCS)) fail(`--vcs must be github, gitlab, both or none (got "${VCS}")`);
 
 const SKILLS_DIR = GLOBAL ? path.join(os.homedir(), '.claude', 'skills') : path.join('.claude', 'skills');
@@ -1909,7 +1914,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.2.0  # setup-uv publishes no floating major tags
         with:
           version: "{{UV}}"
       - name: Install gitleaks
@@ -2168,6 +2173,24 @@ When working with libraries, frameworks, or APIs — use Context7 MCP to fetch c
 `;
 }
 
+function TPL_RULE_VERIFY() {
+  return `---
+alwaysApply: true
+---
+
+# Verify before reporting
+
+State something as fact only after the command that shows it has run in this session.
+
+- **Exit codes.** Report a command's own exit code. Never pipe a test, gate, build or model run into \`tail\`, \`head\` or \`grep\` when its result decides something: a pipeline returns the last command's status. Write the output to a log file, check the exit code, then read the file.
+- **State.** Before saying which branch is checked out, that a commit landed, that a tool is missing or that a run passed, run the command that shows it (\`git branch --show-current\`, \`git log -1\`, \`<tool> --version\`). A tool that is not on PATH may still be installed: look before reporting it missing.
+- **Scripts.** Put any script longer than one line in a file in the scratch folder and run the file. Heredocs and nested quotes break differently in bash, zsh and PowerShell.
+- **Durations.** Quote a measured duration for a long run, or say that none has been measured. Start runs longer than a few minutes in the background with a log file.
+
+Why: a piped exit code once recorded a baseline while a test was failing, and "the tool is not installed" and "the commit is on the feature branch" were each stated without a check and were wrong.
+`;
+}
+
 function TPL_COV_TEST() {
   return `"""Covariate contract tests: leak and consumption.
 
@@ -2404,6 +2427,7 @@ Applies to all data, ML, numerical and pipeline code.
 
 ## Testing patterns
 - Use small synthetic fixtures with known answers, property-based tests (\`hypothesis\`) for transforms, and golden files for pipeline outputs.
+- Make every acceptance check able to fail: test its failing path, assert expected differences, exact key matches and non-empty frames, and refuse to compare an artefact with itself.
 `;
 }
 
