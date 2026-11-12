@@ -874,7 +874,7 @@ One file per slice: \`docs/implementation/<slice>.md\`, where \`<slice>\` is the
 Write from the task's diff, the ledger in \`.superpowers/sdd/\` and the review result. An implementer's own report is not a source. Create the file from the header in section 2 if it does not exist.
 
 \`\`\`markdown
-## Task N: <title>  (YYYY-MM-DD, commits abc1234..def5678)
+## Task N: <title> (YYYY-MM-DD, commits abc1234..def5678)
 
 - **Built:** what exists now and where (modules, config, CLI), in two to five lines.
 - **Method:** how it works, in plain words; formulas or rules only where a reader would ask.

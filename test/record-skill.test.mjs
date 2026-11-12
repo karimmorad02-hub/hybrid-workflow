@@ -32,6 +32,8 @@ test('the task template renders as a list, one item per field', () => {
     assert.match(skill, new RegExp(`^- \\*\\*${field}:\\*\\* `, 'm'), `${field} is not a list item`);
   }
   assert.match(skill, /\(YYYY-MM-DD, commits abc1234\.\.def5678\)\n\n- \*\*Built:\*\*/);
+  // Two spaces in a heading become two hyphens in its GitHub anchor, which breaks in-page links.
+  assert.doesNotMatch(skill, /^#+ .*\S {2,}\S/m, 'a heading in the template has a double space');
 });
 
 test('the installer reports the record skill and folder in its diagnostics', () => {
