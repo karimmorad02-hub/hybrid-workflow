@@ -517,6 +517,13 @@ if (!GLOBAL) {
       'except-hygiene': { level: lvl('error', 'warn'), when: 'python', cmd: 'uvx ruff@{ruff} check . --select BLE001,S110,S112 --output-format concise', install: uvHint },
       'ignored-sources': { level: 'warn', builtin: 'ignored-sources' },
       'context-budget': { level: 'warn', builtin: 'context-budget' },
+      'impl-record': { level: 'warn', builtin: 'impl-record' },
+    },
+    implRecord: {
+      $comment: 'impl-record check: source changes committed on a branch should come with a change under dir (implementation-record skill). ackToken in a commit message acknowledges a small fix.',
+      dir: 'docs/implementation',
+      ackToken: '[docs-ok]',
+      sourcePatterns: ['^(src|packages|services|apps)/.*\\.(py|pyi|ts|js|mjs|sql)$'],
     },
     readGuard: {
       $comment: '.claude/hooks/read-guard.mjs denies whole-file Reads above maxKB; Claude then reads by section.',
@@ -562,7 +569,7 @@ if (!GLOBAL) {
       const added = [];
       cur.checks = cur.checks || {};
       for (const [k, v] of Object.entries(gateConfig.checks)) if (!(k in cur.checks)) { cur.checks[k] = v; added.push(k); }
-      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
+      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
       if (Array.isArray(cur.quick) && !cur.quick.includes('context-budget')) { cur.quick.push('context-budget'); added.push('quick: context-budget'); }
       if (cur.workflow?.mode !== MODE) { cur.workflow = { ...(cur.workflow || {}), mode: MODE }; added.push(`workflow.mode=${MODE}`); }
       const versions = cur.versions || {};
@@ -1528,6 +1535,40 @@ function contextBudget() {
 }
 
 // ------------------------------------------------------------------------------
+// Implementation record: source changes committed on this branch should come with
+// a change under docs/implementation (written by the implementation-record skill).
+// Looks at commits only (base..HEAD), so an uncommitted record does not count.
+// ------------------------------------------------------------------------------
+function implRecord() {
+  const c = cfg.implRecord || {};
+  const dir = String(c.dir || 'docs/implementation').replace(/\\\\/g, '/').replace(/\\/+$/, '');
+  if (cfg.workflow?.mode === 'minimal') return { skip: 'minimal mode writes no records' };
+  if (!fs.existsSync(dir)) return { skip: \`\${dir} not found\` };
+  const b = base();
+  const head = git('rev-parse', '--verify', '--quiet', 'HEAD');
+  if (!b || !head) return { skip: 'no base branch found (main or master)' };
+  const split = (s) => (s ? s.split(/\\r?\\n/).filter(Boolean) : []);
+  const files = split(git('diff', '--name-only', \`\${b}..\${head}\`));
+  const patterns = (c.sourcePatterns || ['^(src|packages|services|apps)/.*\\\\.(py|pyi|ts|js|mjs|sql)$']).map((p) => new RegExp(p));
+  const sources = files.filter((f) => patterns.some((p) => p.test(f)));
+  if (!sources.length) return { ok: true, lines: ['No source changes committed on this branch.'] };
+  if (files.some((f) => f.startsWith(\`\${dir}/\`))) return { ok: true, lines: ['Source changes come with an implementation record change.'] };
+  const ack = c.ackToken || '[docs-ok]';
+  const msgs = git('log', '--format=%B', \`\${b}..\${head}\`) || '';
+  if (msgs.includes(ack)) return { ok: true, lines: [\`Acknowledged with \${ack} in a commit message.\`] };
+  return {
+    ok: false,
+    lines: [
+      \`\${sources.length} source file(s) changed on this branch with no change under \${dir}/:\`,
+      ...sources.slice(0, 20).map((f) => \`  - \${f}\`),
+      ...(sources.length > 20 ? [\`  ... and \${sources.length - 20} more\`] : []),
+      \`Fix: run the implementation-record skill and commit the record, or add \${ack} to a commit\`,
+      'message for a small fix that needs none.',
+    ],
+  };
+}
+
+// ------------------------------------------------------------------------------
 // Push stamp: records the tree that passed the full gate. The git-safety hook
 // only allows \`git push\` when HEAD's tree matches this stamp.
 // ------------------------------------------------------------------------------
@@ -1612,10 +1653,11 @@ for (const [name, check] of Object.entries(cfg.checks || {})) {
   if (check.requires && !fs.existsSync(check.requires)) { push('skip', \`\${check.requires} not found\`); continue; }
 
   if (check.builtin) {
-    const fn = { drift, 'ignored-sources': ignoredSources, 'context-budget': contextBudget }[check.builtin];
+    const fn = { drift, 'ignored-sources': ignoredSources, 'context-budget': contextBudget, 'impl-record': implRecord }[check.builtin];
     if (!fn) { push('fail', \`unknown builtin "\${check.builtin}"\`); continue; }
     const d = fn();
-    if (d.ok) push('pass', d.lines[d.lines.length - 1]);
+    if (d.skip) push('skip', d.skip);
+    else if (d.ok) push('pass', d.lines[d.lines.length - 1]);
     else push(level === 'error' ? 'fail' : 'warn', check.builtin, d.lines.join('\\n'));
     continue;
   }

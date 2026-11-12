@@ -1,0 +1,181 @@
+{
+  "$comment": "Levels: error (blocks), warn (reported), off. Commands are split on spaces; placeholders: {src} {range} and any key in versions. Tighten lenient levels as the code improves.",
+  "versions": {
+    "likec4": "1.59.4",
+    "ruff": "0.16.10",
+    "mypy": "2.4.0",
+    "pytest": "9.1.1",
+    "pip-audit": "2.10.1",
+    "bandit": "1.9.4"
+  },
+  "src": "auto",
+  "architectureDir": "docs/architecture",
+  "quick": [
+    "lint",
+    "format",
+    "drift",
+    "ignored-sources",
+    "context-budget"
+  ],
+  "checks": {
+    "lint": {
+      "level": "warn",
+      "when": "python",
+      "cmd": "uvx ruff@{ruff} check .",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "format": {
+      "level": "warn",
+      "when": "python",
+      "cmd": "uvx ruff@{ruff} format --check .",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "types": {
+      "level": "warn",
+      "when": "python",
+      "cmd": "uv run --with mypy=={mypy} mypy {src} --ignore-missing-imports --exclude (^|/)(\\.venv|venv|build|dist|node_modules)/",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "tests": {
+      "level": "error",
+      "when": "python",
+      "cmd": "uv run --with pytest=={pytest} pytest -q",
+      "softExitCodes": {
+        "5": "no tests collected"
+      },
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "deps": {
+      "level": "warn",
+      "when": "python",
+      "requires": "pyproject.toml",
+      "cmd": "uv run --with pip-audit=={pip-audit} pip-audit",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "sast": {
+      "level": "warn",
+      "when": "python",
+      "cmd": "uvx bandit@{bandit} -r {src} -ll -q -x ./.venv,./tests,./node_modules",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "secrets": {
+      "level": "error",
+      "cmd": "gitleaks git --no-banner --redact -v {range}",
+      "install": "https://github.com/gitleaks/gitleaks#installing"
+    },
+    "architecture": {
+      "level": "error",
+      "requires": "docs/architecture",
+      "cmd": "npx -y likec4@{likec4} validate docs/architecture"
+    },
+    "drift": {
+      "level": "warn",
+      "builtin": "drift",
+      "requires": "docs/architecture"
+    },
+    "except-hygiene": {
+      "level": "warn",
+      "when": "python",
+      "cmd": "uvx ruff@{ruff} check . --select BLE001,S110,S112 --output-format concise",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    },
+    "ignored-sources": {
+      "level": "warn",
+      "builtin": "ignored-sources"
+    },
+    "context-budget": {
+      "level": "warn",
+      "builtin": "context-budget"
+    },
+    "file-size": {
+      "level": "warn",
+      "when": "python",
+      "cmd": "uv run --no-project scripts/check_file_size.py",
+      "install": "install uv: https://docs.astral.sh/uv/"
+    }
+  },
+  "ignoredSources": {
+    "extensions": [
+      "py",
+      "pyi",
+      "js",
+      "mjs",
+      "ts",
+      "sql"
+    ],
+    "allow": [
+      "(^|/)\\.?venv[^/]*(/|$)",
+      "(^|/)env(/|$)",
+      "(^|/)node_modules(/|$)",
+      "(^|/)__pycache__(/|$)",
+      "(^|/)\\.(pytest|mypy|ruff)_cache(/|$)",
+      "(^|/)\\.(tox|nox|eggs|cache|ipynb_checkpoints)(/|$)",
+      "(^|/)(build|dist|dist-arch|site-packages|lightning_logs)(/|$)",
+      "\\.egg-info(/|$)"
+    ]
+  },
+  "workflow": {
+    "mode": "full"
+  },
+  "standards": {
+    "$comment": "domains: loaded every session via CLAUDE.md. paths: folder glob -> domains, loaded when Claude works there.",
+    "domains": [],
+    "paths": {
+      "packages/sep-ingest/**": [
+        "data-engineering",
+        "data-quality",
+        "documents-ai"
+      ],
+      "packages/sep-app/**": [
+        "visualization"
+      ],
+      "packages/sep-models/**": [
+        "energy",
+        "forecasting",
+        "optimization",
+        "economics"
+      ],
+      "packages/sep-ingest/src/sep_ingest/estimates/load*.py": [
+        "forecasting"
+      ],
+      "packages/sep-ingest/src/sep_ingest/estimates/load/**": [
+        "forecasting"
+      ],
+      "docs/research/*forecasting*": [
+        "forecasting"
+      ],
+      "docs/research/*pypsa*": [
+        "optimization"
+      ],
+      "packages/sep-ingest/src/sep_ingest/money_step.py": [
+        "economics"
+      ],
+      "packages/sep-ingest/src/sep_ingest/estimates/prices.py": [
+        "economics"
+      ],
+      "packages/sep-ingest/src/sep_ingest/estimates/**": [
+        "energy"
+      ]
+    }
+  },
+  "drift": {
+    "ackToken": "[arch-ok]",
+    "architecturePattern": "^docs/architecture/.*\\.c4$",
+    "serviceRootPattern": "^(services|apps|packages)/([^/]+)/",
+    "patterns": [
+      "(^|/)Dockerfile[^/]*$",
+      "(^|/)(docker-)?compose[^/]*\\.ya?ml$",
+      "(^|/)(k8s|kubernetes|helm|charts|manifests|deploy|deployment|infra|terraform)/",
+      "\\.tf$",
+      "(^|/)(pyproject\\.toml|requirements[^/]*\\.txt|environment\\.ya?ml|setup\\.py|setup\\.cfg|Pipfile|package\\.json|go\\.mod|Cargo\\.toml)$"
+    ]
+  },
+  "readGuard": {
+    "$comment": ".claude/hooks/read-guard.mjs denies whole-file Reads above maxKB; Claude then reads by section.",
+    "maxKB": 80
+  },
+  "contextBudget": {
+    "$comment": "context-budget check: CLAUDE.md, its @imports and unscoped .claude/rules files load every session.",
+    "maxKB": 30
+  }
+}
