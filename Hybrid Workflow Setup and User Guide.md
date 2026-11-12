@@ -280,11 +280,12 @@ The `impl-record` check warns when source files changed on a branch and nothing 
 The `docs/` folder builds into a searchable site with [Zensical](https://zensical.org), so specs, records, ADRs, research notes and standards can be browsed and searched in one place.
 
 ```bash
-uvx zensical@0.0.73 serve                    # live preview; use the version under versions.zensical
+uvx zensical@<version> serve                 # live preview; <version> is versions.zensical in the gate config
 node tools/quality-gate.mjs --docs-build     # build into site/
 ```
 
-- **Files you own:** `zensical.toml` (site settings) and `docs/index.md` (landing page), each created once. A repo that already has `mkdocs.yml` gets neither.
+- **Files you own:** `zensical.toml` (site settings) and `docs/index.md` (landing page), each created once. A repo that already has `mkdocs.yml`, or a `site/` folder, gets neither.
+- **The build empties its output folder.** Zensical deletes everything in `site_dir` on each build. The installer therefore never scaffolds next to an existing `site/` folder. If you set `site_dir` yourself, point it at a folder that holds nothing else.
 - **Plans** are built, so links from specs to plans work, but they are hidden from the navigation because they go stale once their slice ends.
 - **Not committed, not published:** `site/` is git-ignored. CI builds the site and attaches it as the `docs-site` artifact for 14 days. Hosting it anywhere is your decision; check who may see the content first.
 - **Broken links:** the `docs-build` check builds in strict mode and reports a broken link as a warning. `--docs-build` is not strict, so the site is still produced.
@@ -396,6 +397,10 @@ Two follow-ups for AIC:
 **The Superpowers plugin didn't install from project settings.** A known Claude Code issue; install it manually with `claude plugin install superpowers@claude-plugins-official`.
 
 **I need to force-push or reset.** Run it yourself in your own terminal; the hook only restricts Claude.
+
+**The installer printed KEEP for a skill.** A folder in `.claude/skills` (or `~/.claude/skills` with `--global`) has the name of one of the workflow's skills but was not installed by this script, so it was left alone. Rename your folder if you want the workflow's version.
+
+**The installer printed ACTION for my CI file.** CI files are yours once created, so the installer does not edit them. The note says what a newer version would have added, such as the docs job or the exact `setup-uv` version.
 
 **Will re-running overwrite my edits?** No. Owned files are only regenerated with `--force`; your own skills, rules and `CLAUDE.md` content are never touched.
 

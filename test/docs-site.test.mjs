@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-import { commitAll, fullInstall, has, makeRepo, read, runGate, runInstaller, write } from './helpers.mjs';
+import { commitAll, fullInstall, git, has, makeRepo, read, runGate, runInstaller, write } from './helpers.mjs';
 
 const PIN = '0.0.73';
 const ONLY = ['--only', 'docs-build'];
@@ -22,7 +22,7 @@ test('full mode scaffolds the site config and a landing page', () => {
   for (const link of ['implementation/README.md', 'standards/README.md', 'LESSONS.md', 'workflow/HOW_TO_RUN.md']) {
     assert.ok(index.includes(`(${link})`), `landing page lacks a link to ${link}`);
   }
-  assert.ok(read(repo, '.gitignore').split('\n').includes('site/'));
+  assert.ok(read(repo, '.gitignore').split('\n').includes('/site/'));
 
   const cfg = JSON.parse(read(repo, 'tools/quality-gate.config.json'));
   assert.equal(cfg.versions.zensical, PIN);
@@ -35,6 +35,14 @@ test('full mode scaffolds the site config and a landing page', () => {
 test('the installer reports the site config in its diagnostics', () => {
   const r = runInstaller(makeRepo(), ['--full', '--vcs', 'none']);
   assert.match(r.out, /PASS\] docs site config/);
+});
+
+test('a second run after a build leaves the working tree clean', () => {
+  const repo = fullInstall();
+  assert.equal(runGate(repo, ['--docs-build']).code, 0);
+  assert.ok(has(repo, 'site/index.html'));
+  runInstaller(repo, ['--vcs', 'github']);
+  assert.equal(git(repo, 'status', '--porcelain'), '', 'site/ must be ignored and nothing else changed');
 });
 
 test('minimal mode writes no site config or landing page', () => {
@@ -136,12 +144,4 @@ test('the GitLab CI template builds the site and keeps it as an artifact', () =>
   assert.match(ci, /\nhybrid-docs:\n/);
   assert.match(ci, /- node tools\/quality-gate\.mjs --docs-build/);
   assert.match(ci, /- site\//);
-});
-
-test('a second run after a build leaves the working tree clean', () => {
-  const repo = fullInstall();
-  assert.equal(runGate(repo, ['--docs-build']).code, 0);
-  runInstaller(repo, ['--vcs', 'github']);
-  const dirty = fs.existsSync(path.join(repo, 'site')) && read(repo, '.gitignore').includes('site/');
-  assert.ok(dirty, 'site/ should exist and be ignored');
 });

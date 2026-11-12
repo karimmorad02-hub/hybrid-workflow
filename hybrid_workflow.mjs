@@ -72,6 +72,8 @@ const RULES_DIR = path.join(os.homedir(), '.claude', 'rules');
 // Domain standards files in docs/standards/ (core.md is always loaded).
 const DOMAINS = ['forecasting', 'energy', 'optimization', 'economics', 'documents-ai', 'data-engineering', 'data-quality', 'visualization'];
 const STD_RULE_PREFIX = 'hybrid-standards-';
+// Marks a skill file as written by this script (see isForeignSkill).
+const MANAGED_MARK = '<!-- Managed by hybrid_workflow.mjs: re-running the installer overwrites this file. -->';
 
 const IS_WIN = process.platform === 'win32';
 
@@ -265,7 +267,7 @@ if (GLOBAL) {
 
   const gi = exists('.gitignore') ? fs.readFileSync('.gitignore', 'utf8') : '';
   const lines = gi.split(/\r?\n/);
-  const wanted = ['.venv/', '__pycache__/', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', 'dist-arch/', 'site/', 'node_modules/', '.env'];
+  const wanted = ['.venv/', '__pycache__/', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', 'dist-arch/', 'node_modules/', '.env'];
   const missing = wanted.filter((e) => !lines.includes(e));
   if (missing.length) {
     const sep = gi === '' || gi.endsWith('\n') ? '' : '\n';
@@ -285,10 +287,25 @@ if (!GLOBAL) ok('MODE', MINIMAL ? 'minimal (gate, hooks, CI, core standards)' : 
 
 step(3, GLOBAL ? 'Installing skills and global rules...' : MINIMAL ? 'Removing workflow skills (minimal mode)...' : 'Installing skills...');
 
+// The installer must never delete or overwrite a skill it did not install.
+const keepNote = (name) => note('KEEP', `${path.join(SKILLS_DIR, name)} was not installed by this script; left untouched (rename it to get the workflow's "${name}" skill)`);
+
+// Folders that carry a vendored skill's name but are someone else's: before the first
+// vendoring (no lock file) every such folder that already exists; afterwards the ones the
+// lock file recorded as kept.
+function foreignVendored(lock) {
+  if (lock.commit) return Array.isArray(lock.kept) ? lock.kept : [];
+  return Object.keys(VENDOR.skills).filter((s) => isDir(path.join(SKILLS_DIR, s)));
+}
+
 function vendorSkills() {
   const lockPath = path.join(SKILLS_DIR, 'VENDORED.json');
   const lock = readJson(lockPath) || {};
   let commit = VENDOR.commit;
+  const kept = foreignVendored(lock);
+  kept.forEach(keepNote);
+  const wanted = Object.entries(VENDOR.skills).filter(([name]) => !kept.includes(name));
+  if (!wanted.length) return;
 
   if (UPDATE_SKILLS) {
     const head = run('git', ['ls-remote', VENDOR.repo, 'HEAD']);
@@ -298,7 +315,7 @@ function vendorSkills() {
     commit = lock.commit; // keep whatever this repo already pinned
   }
 
-  const allPresent = Object.keys(VENDOR.skills).every((s) => isDir(path.join(SKILLS_DIR, s)));
+  const allPresent = wanted.every(([s]) => isDir(path.join(SKILLS_DIR, s)));
   if (allPresent && lock.commit === commit) {
     ok('PINNED', `Pocock skills @ ${commit.slice(0, 9)} (unchanged)`);
     return;
@@ -311,7 +328,7 @@ function vendorSkills() {
       const r = run('git', s);
       if (!r.ok) { note('WARN', `Vendoring failed (${r.err.split('\n')[0] || 'git error'}); existing skills kept.`); return; }
     }
-    for (const [name, rel] of Object.entries(VENDOR.skills)) {
+    for (const [name, rel] of wanted) {
       const src = path.join(tmp, rel);
       const dest = path.join(SKILLS_DIR, name);
       if (!isDir(src)) { note('WARN', `'${rel}' not found upstream at ${commit.slice(0, 9)}; skipped.`); continue; }
@@ -322,7 +339,8 @@ function vendorSkills() {
       ok('VENDOR', `${name} @ ${commit.slice(0, 9)}`);
     }
     writeFile(lockPath, `${JSON.stringify({
-      source: VENDOR.repo, commit, license: VENDOR.license, vendoredAt: today(), skills: VENDOR.skills,
+      source: VENDOR.repo, commit, license: VENDOR.license, vendoredAt: today(), skills: Object.fromEntries(wanted),
+      ...(kept.length ? { kept } : {}),
       note: 'Pinned copies. Update with: node hybrid_workflow.mjs --update-skills, then review git diff.',
     }, null, 2)}\n`);
     if (UPDATE_SKILLS) note('REVIEW', 'Skills updated: review `git diff .claude/skills` before committing.');
@@ -351,19 +369,45 @@ if (GLOBAL) {
   if (missing.length) note('ACTION', `${missing.length} shared rule(s) missing on this machine: run  node hybrid_workflow.mjs --global`);
   else ok('RULES', '~/.claude/rules present on this machine');
 }
-const OWN_SKILLS = ['hybrid-workflow', 'architecture-sync', 'compound-learnings', 'implementation-record'];
+const OWN_TEMPLATES = {
+  'hybrid-workflow': TPL_SKILL_HYBRID,
+  'architecture-sync': TPL_SKILL_ARCH,
+  'compound-learnings': TPL_SKILL_COMPOUND,
+  'implementation-record': TPL_SKILL_IMPLREC,
+};
+const OWN_SKILLS = Object.keys(OWN_TEMPLATES);
+// Skill names this script has owned since its first version: always refreshed.
+const ALWAYS_OURS = ['hybrid-workflow', 'architecture-sync', 'compound-learnings'];
+
+// A skill name added later may already belong to the user. An existing folder is ours only
+// if its SKILL.md carries the managed marker, or the description of the current template.
+function isForeignSkill(name) {
+  if (ALWAYS_OURS.includes(name)) return false;
+  const dir = path.join(SKILLS_DIR, name);
+  if (!isDir(dir)) return false;
+  const file = path.join(dir, 'SKILL.md');
+  if (!exists(file)) return true;
+  const current = fs.readFileSync(file, 'utf8');
+  const description = (text) => (text.match(/^description: .*$/m) || [''])[0];
+  return !(current.includes(MANAGED_MARK) || description(current) === description(OWN_TEMPLATES[name]()));
+}
+
 if (MINIMAL) {
   // Remove only what this installer manages; VENDORED.json stays so --full restores the same pin.
+  const keptVendored = foreignVendored(readJson(path.join(SKILLS_DIR, 'VENDORED.json')) || {});
   for (const sk of [...OWN_SKILLS, ...Object.keys(VENDOR.skills)]) {
     const d = path.join(SKILLS_DIR, sk);
-    if (isDir(d)) { fs.rmSync(d, { recursive: true, force: true }); ok('REMOVE', d); }
+    if (!isDir(d)) continue;
+    if (keptVendored.includes(sk) || (OWN_SKILLS.includes(sk) && isForeignSkill(sk))) { keepNote(sk); continue; }
+    fs.rmSync(d, { recursive: true, force: true });
+    ok('REMOVE', d);
   }
 } else {
   vendorSkills();
-  writeManaged(path.join(SKILLS_DIR, 'hybrid-workflow', 'SKILL.md'), TPL_SKILL_HYBRID());
-  writeManaged(path.join(SKILLS_DIR, 'architecture-sync', 'SKILL.md'), TPL_SKILL_ARCH());
-  writeManaged(path.join(SKILLS_DIR, 'compound-learnings', 'SKILL.md'), TPL_SKILL_COMPOUND());
-  writeManaged(path.join(SKILLS_DIR, 'implementation-record', 'SKILL.md'), TPL_SKILL_IMPLREC());
+  for (const [name, template] of Object.entries(OWN_TEMPLATES)) {
+    if (isForeignSkill(name)) keepNote(name);
+    else writeManaged(path.join(SKILLS_DIR, name, 'SKILL.md'), template());
+  }
 }
 
 if (!GLOBAL) {
@@ -496,12 +540,22 @@ if (!GLOBAL) {
   // Documentation site (Zensical). Written last in this step so the landing page can link
   // to the files created above. Both files are yours after the first run.
   if (!MINIMAL) {
-    if (exists('mkdocs.yml')) {
+    if (exists('mkdocs.yml') || exists('mkdocs.yaml')) {
       note('KEEP', 'mkdocs.yml found: this repo already has a docs site config, so no zensical.toml or docs/index.md was written.');
+    } else if (!exists('zensical.toml') && exists('site')) {
+      // Zensical empties its output folder on every build. Never point it at a folder that is already there.
+      note('KEEP', 'A site/ folder exists, and Zensical empties its output folder on every build, so no zensical.toml or docs/index.md was written. To add the docs site, write zensical.toml yourself with site_dir set to an unused folder.');
     } else {
       const siteName = path.basename(process.cwd());
       writeOnce('zensical.toml', TPL_ZENSICAL(siteName));
       writeOnce(path.join('docs', 'index.md'), TPL_DOCS_INDEX(siteName));
+      // Ignore the build output, at the repo root only, and only when the config still builds into site/.
+      const ignore = exists('.gitignore') ? fs.readFileSync('.gitignore', 'utf8') : '';
+      const ignored = ignore.split(/\r?\n/).some((l) => l === '/site/' || l === 'site/');
+      if (!ignored && /^site_dir\s*=\s*"site"\s*$/m.test(fs.readFileSync('zensical.toml', 'utf8'))) {
+        fs.writeFileSync('.gitignore', `${ignore}${ignore === '' || ignore.endsWith('\n') ? '' : '\n'}/site/\n`, 'utf8');
+        ok('UPDATE', '.gitignore (+/site/, the docs build output)');
+      }
     }
   }
 
@@ -624,11 +678,23 @@ if (!GLOBAL) {
     .filter(([, doms]) => doms.length);
 
   const ciVars = { UV: UV_VERSION, GITLEAKS: GITLEAKS_VERSION };
+  // CI files are yours once created, so a newer installer cannot add to them. Say what is missing.
+  const ciNotices = (file) => {
+    const text = fs.readFileSync(file, 'utf8');
+    if (!MINIMAL && !text.includes('--docs-build')) {
+      note('ACTION', `${file} has no docs job: add one that runs "node tools/quality-gate.mjs --docs-build" and keeps site/ as an artifact (docs/workflow/HOW_TO_RUN.md, section 6).`);
+    }
+    if (/setup-uv@v10\s*$/m.test(text)) {
+      note('ACTION', `${file} uses astral-sh/setup-uv@v10, a tag that does not exist: change it to astral-sh/setup-uv@v10.2.0.`);
+    }
+  };
   if (VCS === 'github' || VCS === 'both') {
-    writeOnce(path.join('.github', 'workflows', 'quality-gate.yml'), fill(TPL_GH_CI(), ciVars));
+    const ghCi = path.join('.github', 'workflows', 'quality-gate.yml');
+    if (!writeOnce(ghCi, fill(TPL_GH_CI(), ciVars))) ciNotices(ghCi);
   }
   if (VCS === 'gitlab' || VCS === 'both') {
-    writeOnce(path.join('ci', 'hybrid-quality-gate.gitlab-ci.yml'), fill(TPL_GL_CI(), ciVars));
+    const glCi = path.join('ci', 'hybrid-quality-gate.gitlab-ci.yml');
+    if (!writeOnce(glCi, fill(TPL_GL_CI(), ciVars))) ciNotices(glCi);
     if (!exists('.gitlab-ci.yml')) {
       writeOnce('.gitlab-ci.yml', TPL_GL_ROOT());
     } else if (!fs.readFileSync('.gitlab-ci.yml', 'utf8').includes('hybrid-quality-gate.gitlab-ci.yml')) {
@@ -725,7 +791,7 @@ if (!GLOBAL) {
     check('Context7 MCP', () => fs.readFileSync('.mcp.json', 'utf8').includes('context7'));
   }
   check('quality gate + config', () => exists('tools/quality-gate.mjs') && exists('tools/quality-gate.config.json'));
-  if (!MINIMAL) check('docs site config', () => exists('zensical.toml') || exists('mkdocs.yml'));
+  if (!MINIMAL) check('docs site config, or a reason to leave it out', () => exists('zensical.toml') || exists('mkdocs.yml') || exists('mkdocs.yaml') || isDir('site'));
   if (!MINIMAL) check('architecture model', () => exists('docs/architecture/model.c4'));
   check('covariate contract template', () => exists('docs/standards/templates/covariate_contracts_template.py'));
   check('standards', () => exists('docs/standards/README.md') && exists('docs/standards/core.md'));
@@ -864,6 +930,8 @@ function TPL_SKILL_IMPLREC() {
 name: implementation-record
 description: Use after a task's review passes, at the end of a slice, or to document a slice that was finished earlier. Writes what was actually built into docs/implementation/<slice>.md so a new team member or an outside reviewer can understand it without reading the code history.
 ---
+
+${MANAGED_MARK}
 
 # Implementation Record
 
@@ -1995,7 +2063,7 @@ uvx zensical@<version> serve                 # live preview (version: versions.z
 node tools/quality-gate.mjs --docs-build     # build into site/
 \`\`\`
 
-- Settings live in \`zensical.toml\`; the landing page is \`docs/index.md\`. Both are yours to edit. A repo that already has \`mkdocs.yml\` gets neither.
+- Settings live in \`zensical.toml\`; the landing page is \`docs/index.md\`. Both are yours to edit. A repo that already has \`mkdocs.yml\`, or a \`site/\` folder, gets neither: Zensical empties its output folder on every build, so the installer never points it at a folder that already exists.
 - Plans are built, so links to them work, but they are hidden from the navigation because they go stale.
 - \`site/\` is git-ignored. CI builds the site and attaches it as the \`docs-site\` artifact. It is never published: hosting it anywhere is your decision.
 - The \`docs-build\` check builds in strict mode, so a broken link shows as a warning; \`--docs-build\` still produces the site.
@@ -2052,7 +2120,7 @@ After each M/L task, the \`compound-learnings\` skill routes new lessons and pro
 
 ## 8. Updating
 
-Re-run \`node hybrid_workflow.mjs\` to refresh managed files (skills, hooks, gate script, this manual). Files you are expected to edit (config, lessons, standards, ADRs, implementation records, \`zensical.toml\`, \`docs/index.md\`, CI, README) are never overwritten without \`--force\`.
+Re-run \`node hybrid_workflow.mjs\` to refresh managed files (skills, hooks, gate script, this manual). A skill folder that carries one of the workflow's skill names but was not installed by this script is kept, with a KEEP note; rename it to get the workflow's version. CI files are yours once created, so the installer prints an ACTION note when yours lacks something newer, such as the docs job. Files you are expected to edit (config, lessons, standards, ADRs, implementation records, \`zensical.toml\`, \`docs/index.md\`, CI, README) are never overwritten without \`--force\`.
 
 Third-party skills are vendored at a pinned commit (see \`.claude/skills/VENDORED.json\`). To update: \`node hybrid_workflow.mjs --update-skills\`, review \`git diff .claude/skills\`, then commit.
 `;
