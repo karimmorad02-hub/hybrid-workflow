@@ -12,13 +12,14 @@
 //   Context7 (MCP) ......... current library docs
 //   LikeC4 ................. architecture as code, validation, CI diagrams
 //   Pocock skills .......... to-tickets, handoff (vendored at a pinned commit)
+//   ui-ux-pro-max .......... UI/UX design guidance, opt-in with --ui (vendored, pinned)
 //   Zensical ............... documentation site built from docs/
 //   This repo .............. tiering, quality gate, git safety, drift, specialist
 //                            reviewers, implementation records, and the learning loop
 //
 // Usage: node hybrid_workflow.mjs [--local | --global] [--full | --minimal] [--force]
 //                                 [--vcs github|gitlab|both|none] [--domains a,b]
-//                                 [--pilot] [--update-skills] [--help]
+//                                 [--ui | --no-ui] [--pilot] [--update-skills] [--help]
 //
 // This file is self-contained on purpose: templates are embedded so it can be copied
 // and run with Node alone. Tests live next to it in test/ (npm test).
@@ -57,6 +58,18 @@ const VENDOR = {
   },
 };
 
+// Opt-in UI/UX design skill (--ui). Only its skill folder is copied; the script paths in its
+// Markdown are rewritten from the plugin root to the repo-relative path.
+const UI_VENDOR = {
+  repo: 'https://github.com/nextlevelbuilder/ui-ux-pro-max-skill',
+  commit: 'a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5', // tag v2.15.0
+  license: 'MIT',
+  name: 'ui-ux-pro-max',
+  path: '.claude/skills/ui-ux-pro-max',
+};
+const UI_SCRIPT = '.claude/skills/ui-ux-pro-max/scripts/search.py';
+const UI_PERMS = [`Bash(python ${UI_SCRIPT}:*)`, `Bash(python3 ${UI_SCRIPT}:*)`, `Bash(py -3 ${UI_SCRIPT}:*)`];
+
 const PLUGINS = ['superpowers@claude-plugins-official', 'code-simplifier@claude-plugins-official'];
 
 // Cross-project working rules. Installed into ~/.claude/rules by --global, never into a repo.
@@ -70,7 +83,7 @@ const GLOBAL_RULES = {
 const RULES_DIR = path.join(os.homedir(), '.claude', 'rules');
 
 // Domain standards files in docs/standards/ (core.md is always loaded).
-const DOMAINS = ['forecasting', 'energy', 'optimization', 'economics', 'documents-ai', 'data-engineering', 'data-quality', 'visualization'];
+const DOMAINS = ['forecasting', 'energy', 'optimization', 'economics', 'documents-ai', 'data-engineering', 'data-quality', 'visualization', 'ui'];
 const STD_RULE_PREFIX = 'hybrid-standards-';
 // Marks a skill file as written by this script (see isForeignSkill).
 const MANAGED_MARK = '<!-- Managed by hybrid_workflow.mjs: re-running the installer overwrites this file. -->';
@@ -150,6 +163,8 @@ const USAGE = `Usage: node hybrid_workflow.mjs [options]
   --minimal           Deterministic layer only: gate, hooks, CI, core standards. No workflow skills,
                       agents or plugins. Remembered per repo; switch back with --full
   --full              Full hybrid workflow (default for new repos)
+  --ui                Add the ui-ux-pro-max design skill (pinned copy) for projects with a user
+                      interface; it loads only for UI tasks. Remembered per repo; --no-ui removes it
   --pilot             Add the pilot kit: docs/pilot/ log + protocol, tools/pilot-report.mjs
   --domains <list>    Standards loaded every session, e.g. forecasting,energy (or none).
                       Stored in tools/quality-gate.config.json under standards.domains
@@ -172,6 +187,7 @@ let VCS = '';
 let DOMAINS_ARG = null;
 let MODE_ARG = null;
 let PILOT = false;
+let UI_ARG = null;
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i];
@@ -184,9 +200,12 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (a === '--minimal') MODE_ARG = 'minimal';
   else if (a === '--full') MODE_ARG = 'full';
   else if (a === '--pilot') PILOT = true;
+  else if (a === '--ui') UI_ARG = true;
+  else if (a === '--no-ui') UI_ARG = false;
   else if (a === '-h' || a === '--help') { console.log(USAGE); process.exit(0); }
   else { console.error(red(`Unknown option: ${a}`)); console.log(USAGE); process.exit(1); }
 }
+if (GLOBAL && UI_ARG !== null) fail('--ui and --no-ui are per-repo options: run them without --global.');
 if (LOCAL && GLOBAL) fail('--local and --global cannot be combined: run them one after the other.');
 if (VCS && !['github', 'gitlab', 'both', 'none'].includes(VCS)) fail(`--vcs must be github, gitlab, both or none (got "${VCS}")`);
 
@@ -283,6 +302,8 @@ if (GLOBAL) {
 const savedCfg = GLOBAL ? null : readJson(path.join('tools', 'quality-gate.config.json'));
 const MODE = GLOBAL ? 'full' : (MODE_ARG || savedCfg?.workflow?.mode || 'full');
 const MINIMAL = MODE === 'minimal';
+// --ui / --no-ui, else the choice remembered in the gate config, else off.
+const UI = !GLOBAL && (UI_ARG ?? savedCfg?.workflow?.ui === true);
 if (!GLOBAL) ok('MODE', MINIMAL ? 'minimal (gate, hooks, CI, core standards)' : 'full hybrid workflow');
 
 step(3, GLOBAL ? 'Installing skills and global rules...' : MINIMAL ? 'Removing workflow skills (minimal mode)...' : 'Installing skills...');
@@ -349,6 +370,67 @@ function vendorSkills() {
   }
 }
 
+// The ui-ux-pro-max folder is ours only if it carries our lock file.
+const uiDir = () => path.join(SKILLS_DIR, UI_VENDOR.name);
+const uiLockPath = () => path.join(uiDir(), 'VENDORED.json');
+const uiIsForeign = () => isDir(uiDir()) && !exists(uiLockPath());
+
+function vendorUiSkill() {
+  if (uiIsForeign()) { keepNote(UI_VENDOR.name); return; }
+  const lock = readJson(uiLockPath()) || {};
+  let commit = lock.commit || UI_VENDOR.commit;
+  if (UPDATE_SKILLS) {
+    const head = run('git', ['ls-remote', UI_VENDOR.repo, 'HEAD']);
+    if (!head.ok) { note('WARN', `Could not reach ${UI_VENDOR.repo}; keeping the current ${UI_VENDOR.name}.`); return; }
+    commit = head.out.split(/\s+/)[0];
+  }
+  if (exists(path.join(uiDir(), 'SKILL.md')) && lock.commit === commit) {
+    ok('PINNED', `${UI_VENDOR.name} @ ${commit.slice(0, 9)} (unchanged)`);
+    return;
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hybrid-vendor-ui-'));
+  try {
+    const steps = [['init', '-q', tmp], ['-C', tmp, 'fetch', '-q', '--depth', '1', UI_VENDOR.repo, commit], ['-C', tmp, 'checkout', '-q', 'FETCH_HEAD']];
+    for (const s of steps) {
+      const r = run('git', s);
+      if (!r.ok) { note('WARN', `Vendoring ${UI_VENDOR.name} failed (${r.err.split('\n')[0] || 'git error'}); existing copy kept.`); return; }
+    }
+    const src = path.join(tmp, UI_VENDOR.path);
+    if (!isDir(src)) { note('WARN', `'${UI_VENDOR.path}' not found upstream at ${commit.slice(0, 9)}; ${UI_VENDOR.name} not installed.`); return; }
+    fs.rmSync(uiDir(), { recursive: true, force: true });
+    fs.cpSync(src, uiDir(), { recursive: true });
+    const lic = path.join(tmp, 'LICENSE');
+    if (exists(lic)) fs.copyFileSync(lic, path.join(uiDir(), 'LICENSE'));
+    // Plugin installs resolve ${CLAUDE_PLUGIN_ROOT}; a project copy runs from the repo root.
+    // The quotes go too: the path has no spaces, and the permission rules match it unquoted.
+    const leftover = [];
+    for (const rel of fs.readdirSync(uiDir(), { recursive: true }).map(String).filter((f) => f.endsWith('.md'))) {
+      const f = path.join(uiDir(), rel);
+      const text = fs.readFileSync(f, 'utf8');
+      const fixed = text.split(`"\${CLAUDE_PLUGIN_ROOT}/${UI_SCRIPT}"`).join(UI_SCRIPT)
+        .split(`\${CLAUDE_PLUGIN_ROOT}/${UI_SCRIPT}`).join(UI_SCRIPT);
+      if (fixed !== text) fs.writeFileSync(f, fixed, 'utf8');
+      if (fixed.includes('CLAUDE_PLUGIN_ROOT')) leftover.push(rel);
+    }
+    if (leftover.length) note('WARN', `${UI_VENDOR.name}: CLAUDE_PLUGIN_ROOT still used in ${leftover.join(', ')}; upstream layout changed, check its script paths.`);
+    writeFile(uiLockPath(), `${JSON.stringify({
+      source: UI_VENDOR.repo, commit, license: UI_VENDOR.license, vendoredAt: today(), path: UI_VENDOR.path,
+      note: 'Pinned copy, script paths rewritten to the repo root. Update with: node hybrid_workflow.mjs --update-skills, then review git diff.',
+    }, null, 2)}\n`);
+    ok('VENDOR', `${UI_VENDOR.name} @ ${commit.slice(0, 9)}`);
+    if (UPDATE_SKILLS) note('REVIEW', `${UI_VENDOR.name} updated: review the git diff of ${uiDir()} before committing.`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+function removeUiSkill() {
+  if (!isDir(uiDir())) return;
+  if (uiIsForeign()) { keepNote(UI_VENDOR.name); return; }
+  fs.rmSync(uiDir(), { recursive: true, force: true });
+  ok('REMOVE', uiDir());
+}
+
 function installRules() {
   for (const [file, tpl] of Object.entries(GLOBAL_RULES)) {
     const p = path.join(RULES_DIR, file);
@@ -402,8 +484,11 @@ if (MINIMAL) {
     fs.rmSync(d, { recursive: true, force: true });
     ok('REMOVE', d);
   }
+  if (!GLOBAL) removeUiSkill();
 } else {
   vendorSkills();
+  if (UI) vendorUiSkill();
+  else if (UI_ARG === false) removeUiSkill();
   for (const [name, template] of Object.entries(OWN_TEMPLATES)) {
     if (isForeignSkill(name)) keepNote(name);
     else writeManaged(path.join(SKILLS_DIR, name, 'SKILL.md'), template());
@@ -439,6 +524,9 @@ if (!GLOBAL) {
     s.permissions.allow = union(s.permissions.allow, [
       'Bash(node tools/quality-gate.mjs:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)',
     ]);
+    // The design skill's search script: allowed while the vendored copy is installed.
+    s.permissions.allow = s.permissions.allow.filter((p) => !UI_PERMS.includes(p));
+    if (UI && !MINIMAL && exists(uiLockPath())) s.permissions.allow.push(...UI_PERMS);
     s.permissions.deny = union(s.permissions.deny, [
       'Read(./.env)', 'Read(./.env.*)', 'Read(./**/*.pem)', 'Read(./**/*.key)', 'Read(./secrets/**)',
       'Read(./**/*.parquet)', 'Read(./**/*.sqlite)',
@@ -511,6 +599,7 @@ if (!GLOBAL) {
   writeOnce(path.join('docs', 'standards', 'data-engineering.md'), TPL_STD_DATA_ENGINEERING());
   writeOnce(path.join('docs', 'standards', 'data-quality.md'), TPL_STD_DATA_QUALITY());
   writeOnce(path.join('docs', 'standards', 'visualization.md'), TPL_STD_VISUALIZATION());
+  writeOnce(path.join('docs', 'standards', 'ui.md'), TPL_STD_UI());
   if (exists(path.join('docs', 'standards', 'python-ml.md'))) {
     note('LEGACY', 'docs/standards/python-ml.md is superseded by the split files; move your own additions into them, then delete it.');
   }
@@ -613,7 +702,7 @@ if (!GLOBAL) {
         '(^|/)(build|dist|dist-arch|site-packages|lightning_logs)(/|$)', '\\.egg-info(/|$)',
       ],
     },
-    workflow: { mode: MODE },
+    workflow: { mode: MODE, ui: UI },
     standards: {
       $comment: 'domains: loaded every session via CLAUDE.md. paths: folder glob -> domains, loaded when Claude works there.',
       domains: [],
@@ -644,6 +733,7 @@ if (!GLOBAL) {
       for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
       if (Array.isArray(cur.quick) && !cur.quick.includes('context-budget')) { cur.quick.push('context-budget'); added.push('quick: context-budget'); }
       if (cur.workflow?.mode !== MODE) { cur.workflow = { ...(cur.workflow || {}), mode: MODE }; added.push(`workflow.mode=${MODE}`); }
+      if (cur.workflow?.ui !== UI) { cur.workflow = { ...(cur.workflow || {}), ui: UI }; added.push(`workflow.ui=${UI}`); }
       const versions = cur.versions || {};
       for (const [k, v] of Object.entries(PINS)) if (!(k in versions)) { versions[k] = v; added.push(`versions.${k}`); }
       cur.versions = versions;
@@ -891,6 +981,7 @@ When unsure, ask the user which tier. Default to M.
 ## 2. The loop (M and L)
 
 1. **Recall.** Read \`docs/LESSONS.md\` and the ADRs in \`docs/adr/\` for the area you touch. \`core.md\` and the project's declared domain standards are already in context through \`CLAUDE.md\`; check \`docs/standards/README.md\` and read any other domain file this task also touches. When the task crosses domains, apply the domain-interface rules in \`core.md\`. Put every relevant lesson and rule into the spec as an explicit constraint.
+   - **UI tasks.** When the task changes how something looks or is used (pages, components, dashboards, layout, styling) and \`.claude/skills/ui-ux-pro-max\` exists, read \`docs/standards/ui.md\` and use the \`ui-ux-pro-max\` skill during design: generate or read the design system in \`docs/design-system/<project>/MASTER.md\`, and put the adopted choices into the spec. Before building a page, read MASTER.md and the page's override file.
 2. **Design.** Superpowers \`brainstorming\` → spec in \`docs/superpowers/specs/\`. Look up third-party library APIs with Context7 instead of recalling them. The user approves the spec **and the acceptance tests** before planning.
 3. **Plan.** Superpowers \`writing-plans\` → \`docs/superpowers/plans/\`. Optional: \`/to-tickets\` publishes the tasks to the configured GitHub/GitLab tracker. The plan's header states the execution mode (\`executing-plans\` or \`subagent-driven-development\`) and marks each task that reads or maps real data.
 4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and every 3 to 4 tasks during execution. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
@@ -906,6 +997,7 @@ When unsure, ask the user which tier. Default to M.
 8. **Review.** Superpowers \`requesting-code-review\` covers spec compliance and code quality. In parallel, dispatch only the specialists the diff needs:
    - \`ml-correctness-reviewer\`: diff touches data loading, cleaning or validation, features, splits, training, evaluation, forecasting, optimization, or OCR.
    - \`security-reviewer\`: diff touches auth, secrets, network or file I/O, deserialization, subprocess, SQL, dependencies, or CI.
+   - UI diff with the \`ui-ux-pro-max\` skill installed: check it against MASTER.md and the skill's pre-delivery checklist (\`references/pro-rules.md\`) as part of the review.
    Fix blockers and majors. Note every non-obvious finding for step 10. The final branch review also checks \`docs/implementation/<slice>.md\` against the branch diff: every task has a section, and no section claims what the diff does not show.
 9. **Verify.** Run the \`implementation-record\` skill to write the slice summary and questions. Commit, then run the full gate \`node tools/quality-gate.mjs\`. This is the evidence for \`verification-before-completion\`. Then \`finishing-a-development-branch\`.
 10. **Compound.** Run the \`compound-learnings\` skill. Required for L, recommended for M.
@@ -1953,6 +2045,7 @@ node hybrid_workflow.mjs --update-skills # re-vendor third-party skills at the l
 node hybrid_workflow.mjs --domains forecasting,energy  # standards loaded every session in this project
 node hybrid_workflow.mjs --minimal       # deterministic layer only (switch back with --full)
 node hybrid_workflow.mjs --pilot         # add the pilot kit to compare full vs minimal
+node hybrid_workflow.mjs --ui            # add the ui-ux-pro-max design skill (projects with a UI); --no-ui removes it
 node hybrid_workflow.mjs --force         # also regenerate template files that already exist
 \`\`\`
 
@@ -1984,6 +2077,8 @@ Once per repo: run \`/setup-matt-pocock-skills\` to choose the issue tracker (Gi
 | Implementation records and the documentation site | no | yes |
 
 Minimal is for small, throwaway or exploratory repos. The mode is remembered in \`tools/quality-gate.config.json\` (\`workflow.mode\`), so plain re-runs keep it. Switching to minimal removes only what the installer manages (its skills, agents and plugin enablement); your own files stay. Use \`--pilot\` to measure which mode pays off: see \`docs/pilot/README.md\`.
+
+Projects with a user interface can add \`--ui\`: it vendors the \`ui-ux-pro-max\` design skill at a pinned commit into \`.claude/skills/ui-ux-pro-max/\` (lock file \`VENDORED.json\` inside it), and allows its search script in \`.claude/settings.json\`. The skill loads only for UI tasks; \`docs/standards/ui.md\` says how to use it and which source wins. The choice is remembered as \`workflow.ui\`; \`--no-ui\` removes the vendored copy. A \`ui-ux-pro-max\` folder the installer did not vendor is never touched.
 
 ## 2. Daily loop
 
@@ -2696,6 +2791,7 @@ Read \`core.md\` for any data, ML, numerical or pipeline work. Then read only th
 | \`data-engineering.md\` | Pipelines, backfills, late data, partitions; data models (grain, additivity, dimensions, layers) |
 | \`data-quality.md\` | Cleaning, reading files, joins, deduplication, data validation, parsing and regular expressions |
 | \`visualization.md\` | Charts, reports, dashboards, colour, showing uncertainty |
+| \`ui.md\` | Pages, components, layout, typography, accessibility, the design system (with \`--ui\`) |
 
 ## How files get loaded
 
@@ -3031,6 +3127,32 @@ Read with \`core.md\` for charts, reports and dashboards.
 - Show data freshness and metric definitions: an as-of timestamp, and a definition tooltip on each metric. Aim for about 5–9 primary metrics (practitioner guidance).
 - Define each metric once, in the marts layer; dashboards query marts, never raw tables, so two charts cannot compute "peak load" differently.
 - Add only filters that serve the decision, and treat the first release as version one: watch how it is used before adding more.
+`;
+}
+
+function TPL_STD_UI() {
+  return `# UI standards
+
+Read with \`visualization.md\` for pages, components, layout, typography, colour, interaction and accessibility.
+
+## Which source wins
+1. The spec (\`docs/superpowers/specs/\`) and its decisions.
+2. \`docs/standards/\` (this file and \`visualization.md\`; charts follow \`visualization.md\`).
+3. The project's design system, \`docs/design-system/<project>/MASTER.md\`, and a page's override in \`docs/design-system/<project>/pages/<page>.md\`.
+4. Results of the \`ui-ux-pro-max\` skill's search. They are suggestions: check their fit for the product, the users and the stack before using one, and say when a search found nothing.
+
+## Design system
+- With \`--ui\`, the installer vendors the \`ui-ux-pro-max\` skill. It loads only for tasks that change how something looks or is used.
+- Generate the design system once per project during design, then save it: \`python .claude/skills/ui-ux-pro-max/scripts/search.py "<product> <audience> <keywords>" --design-system --persist -p "<Project>" --output-dir docs\`. Saving never overwrites an existing MASTER.md; read it first, and use \`--force\` only when the user agrees.
+- Write the adopted colours, type, spacing and patterns into the spec, so a decision is recorded once. MASTER.md must not contradict the spec.
+- Before building a page, read MASTER.md and that page's override file, if any.
+
+## Rules
+- Accessibility first: text contrast at least 4.5:1 (WCAG 2.1, 1.4.3), every control reachable and visible by keyboard, labels on icon-only buttons, no meaning carried by colour alone.
+- Use the design tokens (CSS variables or theme), never raw hex or pixel values inside components.
+- Show loading, empty and error states for every view that waits for data.
+- Layouts work at phone width without horizontal scrolling, unless the product is desktop-only by decision.
+- Before delivering UI, run the skill's pre-delivery checklist (\`references/pro-rules.md\` in the skill) and fix what fails.
 `;
 }
 

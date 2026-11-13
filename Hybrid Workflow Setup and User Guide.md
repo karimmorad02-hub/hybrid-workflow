@@ -1,6 +1,6 @@
 # Hybrid Workflow: Setup and User Guide
 
-Oct 8, 2026 · updated Nov 12, 2026 · @Karim Morad
+Oct 8, 2026 · updated Nov 13, 2026 · @Karim Morad
 
 ## Overview
 
@@ -15,6 +15,7 @@ Each job has exactly one owner:
 | Current library documentation | Context7 (MCP server) |
 | Architecture as code, drift checks, CI diagrams | LikeC4 |
 | Issue slicing, session handoff | Matt Pocock skills `to-tickets`, `handoff` (vendored at a pinned commit) |
+| UI and UX design guidance (opt-in, `--ui`) | `ui-ux-pro-max` skill (vendored at a pinned commit) |
 | Specialist review | `ml-correctness-reviewer` and `security-reviewer` agents |
 | Learning loop | `compound-learnings` skill, `docs/LESSONS.md`, `docs/standards/`, `docs/adr/` |
 | What was actually built, slice by slice | `implementation-record` skill, `docs/implementation/` |
@@ -353,10 +354,21 @@ Re-run the installer any time; it is idempotent. It refreshes the files it manag
 
 To change how a managed file behaves, change the installer and re-run it in each repo; most per-repo needs fit in the gate config or the standards files instead.
 
-- **Third-party skills:** Pocock's skills are vendored at a pinned commit, recorded in `.claude/skills/VENDORED.json`. Update with `--update-skills`, review `git diff .claude/skills`, then commit.
+- **Third-party skills:** Pocock's skills are vendored at a pinned commit, recorded in `.claude/skills/VENDORED.json`. Update with `--update-skills`, review `git diff .claude/skills`, then commit. The opt-in `ui-ux-pro-max` skill has its own lock file, `.claude/skills/ui-ux-pro-max/VENDORED.json`, and `--update-skills` updates it too.
 - **Plugins:** Superpowers and code-simplifier cannot be pinned through project settings, so their updates can change behaviour; update them deliberately.
 - **Tool versions:** pinned under `versions` in the gate config; edit there.
 - **Legacy files:** the installer reports leftovers from earlier versions (for example `docs/standards/python-ml.md`) but never deletes them. Move any additions you made, then delete them yourself.
+
+## UI and design (opt-in)
+
+Projects with a user interface (a dashboard, a web app, report pages) can add `--ui`. The installer then vendors the open-source [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) skill (MIT) at a pinned release into `.claude/skills/ui-ux-pro-max/`. It holds a local, offline search engine (Python standard library only) over style, palette, typography, UX and chart guidance, and a design-system generator.
+
+- **Loads only when needed.** Claude Code loads the skill only for tasks that change how something looks or is used; other tasks pay for one line of description.
+- **Workflow.** During design, Claude generates the project's design system once and saves it to `docs/design-system/<project>/MASTER.md` (page overrides in `pages/`), then writes the adopted choices into the spec. Before building a page it reads MASTER.md; the review checks UI diffs against MASTER.md and the skill's pre-delivery checklist.
+- **Which source wins:** spec, then `docs/standards/` (`ui.md`, `visualization.md`), then MASTER.md, then search results, which are suggestions. `docs/standards/ui.md` holds these rules; map your UI folder to the `ui` domain to load it there.
+- **Permission.** `--ui` allows the skill's search script in `.claude/settings.json`; without that, auto mode blocks it as code from outside the project.
+- **Remembered** as `workflow.ui` in the gate config. `--no-ui` removes the vendored copy and the permission. A `ui-ux-pro-max` folder installed some other way (for example by `uipro init`) is never replaced or removed.
+- **Not covered:** the skill has no Dash, Plotly or Streamlit stack, so for those only its design, UX, colour and typography searches apply.
 
 ## Recommended setup per repo
 
@@ -365,7 +377,7 @@ These settings are based on each repo's current folder layout.
 | Repo | Install command | Folder mappings (`standards.paths`) |
 | --- | --- | --- |
 | `aic-energy-forecast` | `--domains forecasting,energy` | `data/socioeconomic/**` → economics |
-| `strategic-energy-planning` | `--domains energy,economics` | `sep_models/demand/**`, `drivers/**` → forecasting; `optim/**`, `times/**`, `supply/**` → optimization; `coupling/**` → forecasting, optimization; `packages/sep-ingest/**` → documents-ai, data-engineering, data-quality; `packages/sep-app/**` → visualization |
+| `strategic-energy-planning` | `--domains energy,economics --ui` | `sep_models/demand/**`, `drivers/**` → forecasting; `optim/**`, `times/**`, `supply/**` → optimization; `coupling/**` → forecasting, optimization; `packages/sep-ingest/**` → documents-ai, data-engineering, data-quality; `packages/sep-app/**` → visualization, ui |
 | `fnb-forecast` | `--domains forecasting,economics` | None needed |
 | `DigitalTwin` (TwinSphere) | `--domains energy` | `src/digitaltwin/forecasting/**`, `physics/**` → forecasting; `prescriptive/**` → optimization |
 
@@ -425,7 +437,8 @@ Two follow-ups for AIC:
 | `--domains a,b` | Standards loaded every session; `--domains none` clears |
 | `--vcs github\|gitlab\|both\|none` | Which CI to generate (default: detected from `origin`) |
 | `--pilot` | Add the pilot log, protocol and report script |
-| `--update-skills` | Re-vendor Pocock's skills at the latest upstream commit |
+| `--ui` / `--no-ui` | Add or remove the `ui-ux-pro-max` design skill; remembered per repo |
+| `--update-skills` | Re-vendor the third-party skills (Pocock's, and `ui-ux-pro-max` if installed) at the latest upstream commit |
 | `--force` | Regenerate owned files that already exist |
 | `--help` | Show all options |
 | `node tools/quality-gate.mjs` | Full gate; records the push stamp on success |

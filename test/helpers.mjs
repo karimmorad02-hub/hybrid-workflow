@@ -100,6 +100,23 @@ export function saveVendored(repo) {
   fs.copyFileSync(path.join(src, 'VENDORED.json'), path.join(CACHE, 'VENDORED.json'));
 }
 
+// The opt-in ui-ux-pro-max skill (--ui) is cached separately, so only the tests that ask
+// for it get it.
+const UI_CACHE = path.join(HW, 'test', '.cache', 'ui-skill', 'ui-ux-pro-max');
+
+export function seedUiSkill(repo) {
+  if (!fs.existsSync(UI_CACHE)) return false;
+  fs.cpSync(UI_CACHE, path.join(repo, '.claude', 'skills', 'ui-ux-pro-max'), { recursive: true });
+  return true;
+}
+
+export function saveUiSkill(repo) {
+  if (fs.existsSync(UI_CACHE)) return;
+  const src = path.join(repo, '.claude', 'skills', 'ui-ux-pro-max');
+  if (!fs.existsSync(path.join(src, 'VENDORED.json'))) return;
+  fs.cpSync(src, UI_CACHE, { recursive: true });
+}
+
 // A full-mode install in a fresh repo, committed. Returns the repo path.
 export function fullInstall(opts = {}, args = ['--full', '--vcs', 'github']) {
   const repo = makeRepo(opts);
