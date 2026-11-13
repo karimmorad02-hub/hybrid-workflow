@@ -797,6 +797,13 @@ if (!GLOBAL) {
   check('standards', () => exists('docs/standards/README.md') && exists('docs/standards/core.md'));
   if (!MINIMAL) check('learning loop (LESSONS, ADRs)', () => exists('docs/LESSONS.md') && isDir('docs/adr'));
   if (!MINIMAL) check('implementation records', () => isDir('docs/implementation'));
+  if (!MINIMAL) {
+    // Slice diagrams are optional: only the person drawing needs Archify, so a missing copy is information, not a failure.
+    const archify = [path.join('.claude', 'skills', 'archify'), path.join(os.homedir(), '.claude', 'skills', 'archify')]
+      .find((d) => exists(path.join(d, 'bin', 'archify.mjs')));
+    if (archify) ok('ARCHIFY', `found at ${archify}: slice diagrams enabled`);
+    else note('INFO', 'Archify not found; slice diagrams will be skipped (install: npx skills add https://github.com/tt-a1i/archify --skill archify)');
+  }
   if (PILOT) check('pilot kit', () => exists('docs/pilot/pilot-log.csv') && exists('tools/pilot-report.mjs'));
   check('hybrid plugins match mode', () => {
     const ep = (readJson('.claude/settings.json') || {}).enabledPlugins || {};

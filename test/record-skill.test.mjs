@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { commitAll, fullInstall, git, has, makeRepo, read, runInstaller, write } from './helpers.mjs';
+import { commitAll, fakeHome, fullInstall, git, has, makeRepo, read, runInstaller, seedVendored, write } from './helpers.mjs';
 
 const SKILL = '.claude/skills/implementation-record/SKILL.md';
 const INDEX = 'docs/implementation/README.md';
@@ -131,4 +131,29 @@ test('the record index mentions the overview diagram without linking to a missin
   const index = read(fullInstall(), INDEX);
   assert.ok(index.includes('`diagrams/overview.html`'), 'index lacks the overview diagram');
   assert.doesNotMatch(index, /\]\(diagrams\/overview\.html\)/, 'a link would break the strict docs build');
+});
+
+// A fresh repo seeded with the cached third-party skills, so the run stays offline.
+function seededRepo() {
+  const repo = makeRepo();
+  seedVendored(repo);
+  return repo;
+}
+
+test('diagnostics report Archify as INFO when missing, never as a failure', () => {
+  const r = runInstaller(seededRepo(), ['--full', '--vcs', 'none'], fakeHome().env);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /\[INFO\] Archify not found; slice diagrams will be skipped/);
+});
+
+test('diagnostics find Archify in the home folder', () => {
+  const home = fakeHome();
+  write(home.dir, '.claude/skills/archify/bin/archify.mjs', '');
+  assert.match(runInstaller(seededRepo(), ['--full', '--vcs', 'none'], home.env).out, /\[ARCHIFY\] found at /);
+});
+
+test('diagnostics find Archify installed in the repo only', () => {
+  const repo = seededRepo();
+  write(repo, '.claude/skills/archify/bin/archify.mjs', '');
+  assert.match(runInstaller(repo, ['--full', '--vcs', 'none'], fakeHome().env).out, /\[ARCHIFY\] found at /);
 });
