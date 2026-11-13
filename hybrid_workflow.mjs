@@ -995,15 +995,15 @@ The Summary and the answers are the part other people quote, so they must not re
 
 ### Draw the slice diagram
 
-After the Summary, dispatch one \`sonnet\` subagent with this brief, filled in. Do not load the \`archify\` skill yourself.
+After the Summary, dispatch one \`sonnet\` subagent with this brief, filled in. Do not load the \`archify\` skill yourself. Answer "update the overview" from the branch diff: yes if the slice changed \`model.c4\`, a data store or a handoff between packages.
 
-> Use the \`archify\` skill (\`.claude/skills/archify\`, else \`~/.claude/skills/archify\`). Draw what slice \`<slice>\` built, for readers who do not read code. Use only facts in \`docs/implementation/<slice>.md\` and \`docs/architecture/model.c4\`; invent nothing. Type: \`dataflow\` for pipelines, \`workflow\` for processes, \`architecture\` for components. At most 12 primary nodes, plain-language labels, \`meta.quality_profile: "showcase"\`, no animation. Write \`docs/implementation/diagrams/<slice>.<type>.json\`, then deliver \`docs/implementation/diagrams/<slice>.html\` with \`archify deliver <type> <json> <html> --quality showcase --json\`. If the slice changed \`model.c4\`, a data store or a handoff between packages, update \`diagrams/overview.<type>.json\` and \`overview.html\` the same way. Reply in under 30 lines: each path, type, deliver exit code and SHA-256, the Archify version, and one line per node and edge naming its source section.
+> Use the \`archify\` skill at \`<dir>\` (\`.claude/skills/archify\`, else \`~/.claude/skills/archify\`). Draw what slice \`<slice>\` built, for readers who do not read code. Use only facts in \`docs/implementation/<slice>.md\` and \`docs/architecture/model.c4\`; invent nothing and keep their caveats. Type: \`dataflow\` for pipelines, \`workflow\` for processes, \`architecture\` for components. At most 12 primary nodes, plain-language labels, \`meta.quality_profile: "showcase"\`, no animation. From the repo root, write \`docs/implementation/diagrams/<slice>.<type>.json\`, then run \`node <dir>/bin/archify.mjs deliver <type> <json> docs/implementation/diagrams/<slice>.html --quality showcase --json\`. Update the overview: <yes|no>; if yes, do the same for \`diagrams/overview.<type>.json\` and \`overview.html\`. Reply in under 40 lines: each path, type, deliver exit code and SHA-256, the Archify version, then one line per node, listing its outgoing edges, each with its source section.
 
-Add \`- Diagram: [<slice>](diagrams/<slice>.html), drawn from <sections>, Archify <version>\` to the header and end the Summary with a link to it. If Archify is missing or \`deliver\` still fails after two repair rounds, write \`- Diagram: not drawn (<reason>)\` with no link; a diagram never blocks the slice. Render again only when the JSON changes: each HTML file is about 800 KB.
+Add \`- Diagram: [<slice>](diagrams/<slice>.html), drawn from <the sections the reply cites>, Archify <version>\` to the header and end the Summary with \`[See the diagram](diagrams/<slice>.html)\`. When the overview is first drawn, link it from \`docs/implementation/README.md\`. If Archify is missing or \`deliver\` still fails after two repair rounds, write \`- Diagram: not drawn (<reason>)\` with no link; a diagram never blocks the slice. Render again only when the JSON changes: each HTML file is about 800 KB.
 
 ## 3. Reconstruct a finished slice
 
-Use the same structure, filled from the spec, plan, ADRs, registers, \`docs/LESSONS.md\`, the merged PR and \`git log\`.
+Use the same structure, filled from the spec, plan, ADRs, registers, \`docs/LESSONS.md\`, the merged PR and \`git log\`. A reconstructed record writes \`- Diagram: not drawn (reconstructed)\` unless the user asks for one.
 
 - Status is \`reconstructed (date)\`; list the sources in the header.
 - Follow the plan's tasks. Where commits do not map to one task, group tasks under one heading with the commit range.

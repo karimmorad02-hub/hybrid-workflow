@@ -112,13 +112,15 @@ test('the record skill draws a slice diagram through a subagent', () => {
     'sonnet', 'Do not load the `archify` skill yourself',
     'docs/implementation/diagrams/<slice>.<type>.json', 'docs/implementation/diagrams/<slice>.html',
     '--quality showcase', 'invent nothing', 'At most 12 primary nodes', 'overview.html',
-    'under 30 lines', 'SHA-256',
+    'under 40 lines', 'SHA-256', 'one line per node, listing its outgoing edges',
+    'node <dir>/bin/archify.mjs deliver', 'From the repo root', 'Update the overview: <yes|no>',
+    '[See the diagram](diagrams/<slice>.html)', 'link it from `docs/implementation/README.md`', 'keep their caveats',
     '- Diagram: [<slice>](diagrams/<slice>.html)', 'not drawn (<reason>)',
     'never blocks the slice', 'Render again only when the JSON changes',
   ]) assert.ok(skill.includes(phrase), `skill lacks: ${phrase}`);
   assert.match(skill, /^- Diagram: <link> \| not drawn \(<reason>\)$/m, 'slice header lacks the Diagram line');
   const section = skill.split('### Draw the slice diagram')[1].split(/\n## /)[0];
-  assert.ok(Buffer.byteLength(section) <= 1600, `diagram section is ${Buffer.byteLength(section)} bytes`);
+  assert.ok(Buffer.byteLength(section) <= 2000, `diagram section is ${Buffer.byteLength(section)} bytes`);
 });
 
 test('the workflow skill names the diagram at slice close and in the final review', () => {
@@ -156,4 +158,11 @@ test('diagnostics find Archify installed in the repo only', () => {
   const repo = seededRepo();
   write(repo, '.claude/skills/archify/bin/archify.mjs', '');
   assert.match(runInstaller(repo, ['--full', '--vcs', 'none'], fakeHome().env).out, /\[ARCHIFY\] found at /);
+});
+
+test('a reconstructed record does not draw a diagram unless asked', () => {
+  // Drawing costs a subagent about six minutes; backfilling every old slice is not the default.
+  const skill = read(fullInstall(), SKILL);
+  const reconstruct = skill.split('## 3. Reconstruct a finished slice')[1].split(/\n## /)[0];
+  assert.ok(reconstruct.includes('`- Diagram: not drawn (reconstructed)` unless the user asks for one'));
 });
