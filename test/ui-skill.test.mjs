@@ -108,14 +108,18 @@ test('ui is a known standards domain', () => {
 
 test('the ui standard states the precedence and the design-system location', () => {
   const ui = read(fullInstall(), 'docs/standards/ui.md');
-  for (const phrase of ['ui-ux-pro-max', 'docs/design-system/', 'MASTER.md', '--output-dir docs', 'suggestions', 'visualization.md']) {
+  for (const phrase of [
+    'ui-ux-pro-max', 'docs/design-system/', 'MASTER.md', '--output-dir docs', 'suggestions', 'visualization.md',
+    // A spec that already defines the visual design is the design system; generate only without one.
+    'already defines the visual design', 'from the spec', 'Do not run `--design-system`', 'draft', 'approves',
+  ]) {
     assert.ok(ui.includes(phrase), `ui.md lacks: ${phrase}`);
   }
 });
 
 test('the hybrid-workflow skill routes UI tasks to the design skill', () => {
   const skill = read(fullInstall(), '.claude/skills/hybrid-workflow/SKILL.md');
-  for (const phrase of ['ui-ux-pro-max', 'MASTER.md', 'docs/standards/ui.md', 'pre-delivery checklist']) {
+  for (const phrase of ['ui-ux-pro-max', 'MASTER.md', 'docs/standards/ui.md', 'pre-delivery checklist', 'already defines the visual design', 'draft']) {
     assert.ok(skill.includes(phrase), `hybrid-workflow skill lacks: ${phrase}`);
   }
 });
@@ -127,6 +131,7 @@ test('help, manual and guide document --ui and --no-ui', () => {
   for (const [name, text] of [['help', help], ['manual', manual], ['guide', guide]]) {
     for (const phrase of ['--ui', '--no-ui', 'ui-ux-pro-max']) assert.ok(text.includes(phrase), `${name} lacks: ${phrase}`);
   }
+  assert.ok(guide.includes('already defines the visual design'), 'guide lacks the spec-first rule');
 });
 
 test('--ui is refused with --global', () => {
