@@ -102,3 +102,33 @@ test('the hybrid skill routes to the record and carries the adopted rules', () =
   assert.match(step(8), /docs\/implementation\/<slice>\.md/);
   assert.match(step(9), /`implementation-record`/);
 });
+
+test('the record skill draws a slice diagram through a subagent', () => {
+  // A diagram drawn in the main session would load Archify's 16 KB of instructions;
+  // the skill hands it to a subagent and keeps its own text short.
+  const skill = read(fullInstall(), SKILL);
+  assert.match(skill, /^### Draw the slice diagram$/m);
+  for (const phrase of [
+    'sonnet', 'Do not load the `archify` skill yourself',
+    'docs/implementation/diagrams/<slice>.<type>.json', 'docs/implementation/diagrams/<slice>.html',
+    '--quality showcase', 'invent nothing', 'At most 12 primary nodes', 'overview.html',
+    'under 30 lines', 'SHA-256',
+    '- Diagram: [<slice>](diagrams/<slice>.html)', 'not drawn (<reason>)',
+    'never blocks the slice', 'Render again only when the JSON changes',
+  ]) assert.ok(skill.includes(phrase), `skill lacks: ${phrase}`);
+  assert.match(skill, /^- Diagram: <link> \| not drawn \(<reason>\)$/m, 'slice header lacks the Diagram line');
+  const section = skill.split('### Draw the slice diagram')[1].split(/\n## /)[0];
+  assert.ok(Buffer.byteLength(section) <= 1600, `diagram section is ${Buffer.byteLength(section)} bytes`);
+});
+
+test('the workflow skill names the diagram at slice close and in the final review', () => {
+  const wf = read(fullInstall(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assert.match(wf, /9\. \*\*Verify\.\*\*.*diagram/);
+  assert.match(wf, /node-to-source list/);
+});
+
+test('the record index mentions the overview diagram without linking to a missing file', () => {
+  const index = read(fullInstall(), INDEX);
+  assert.ok(index.includes('`diagrams/overview.html`'), 'index lacks the overview diagram');
+  assert.doesNotMatch(index, /\]\(diagrams\/overview\.html\)/, 'a link would break the strict docs build');
+});
