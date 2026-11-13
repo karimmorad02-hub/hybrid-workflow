@@ -368,6 +368,7 @@ Projects with a user interface (a dashboard, a web app, report pages) can add `-
 - **Which source wins:** spec, then `docs/standards/` (`ui.md`, `visualization.md`), then MASTER.md, then search results, which are suggestions. `docs/standards/ui.md` holds these rules; map your UI folder to the `ui` domain to load it there.
 - **Permission.** `--ui` allows the skill's search script in `.claude/settings.json`; without that, auto mode blocks it as code from outside the project.
 - **Remembered** as `workflow.ui` in the gate config. `--no-ui` removes the vendored copy and the permission. A `ui-ux-pro-max` folder installed some other way (for example by `uipro init`) is never replaced or removed.
+- **Lint and format.** The skill's Python keeps its upstream style. The installer writes a `ruff.toml` with `exclude = ["*"]` into the vendored folder, so `ruff check .` and `ruff format --check .` (the gate's and the project's own) skip it without any change to your ruff settings.
 - **Not covered:** the skill has no Dash, Plotly or Streamlit stack, so for those only its design, UX, colour and typography searches apply.
 
 ## Recommended setup per repo

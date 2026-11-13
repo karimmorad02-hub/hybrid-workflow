@@ -1,5 +1,6 @@
 // The opt-in UI/UX design skill (ui-ux-pro-max), vendored at a pinned commit with --ui.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -138,4 +139,15 @@ test('--ui is refused with --global', () => {
   const r = runInstaller(makeRepo(), ['--global', '--ui']);
   assert.equal(r.code, 1);
   assert.match(r.out, /--ui and --no-ui are per-repo options/);
+});
+
+test('the vendored copy carries a ruff.toml that keeps it out of the project lint and format', () => {
+  const { repo } = uiInstall(); // from the cache: an unchanged pin must still get the file
+  assert.equal(read(repo, `${SKILL}/ruff.toml`).replace(/\r\n/g, '\n').match(/^exclude = \["\*"\]$/m)?.[0], 'exclude = ["*"]');
+  write(repo, 'pyproject.toml', '[tool.ruff]\nline-length = 100\n');
+  const ruff = `ruff@${JSON.parse(read(repo, 'tools/quality-gate.config.json')).versions.ruff}`;
+  for (const args of [['check', '.'], ['format', '--check', '.']]) {
+    const r = spawnSync('uvx', [ruff, ...args], { cwd: repo, encoding: 'utf8', shell: process.platform === 'win32' });
+    assert.equal(r.status, 0, `ruff ${args.join(' ')}:\n${r.stdout}${r.stderr}`);
+  }
 });

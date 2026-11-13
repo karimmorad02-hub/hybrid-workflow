@@ -375,6 +375,17 @@ const uiDir = () => path.join(SKILLS_DIR, UI_VENDOR.name);
 const uiLockPath = () => path.join(uiDir(), 'VENDORED.json');
 const uiIsForeign = () => isDir(uiDir()) && !exists(uiLockPath());
 
+// The skill ships Python in its upstream style. Ruff uses the nearest config for each folder,
+// so this file keeps the copy out of the project's `ruff check .` and `ruff format --check .`
+// with or without a root config, and the project's own ruff settings stay untouched.
+const UI_RUFF_TOML = '# Written by hybrid_workflow.mjs: vendored third-party code keeps its upstream style.\nexclude = ["*"]\n';
+function writeUiRuffToml() {
+  const p = path.join(uiDir(), 'ruff.toml');
+  if (exists(p) && fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n') === UI_RUFF_TOML) return;
+  writeFile(p, UI_RUFF_TOML);
+  ok('WRITE', p);
+}
+
 function vendorUiSkill() {
   if (uiIsForeign()) { keepNote(UI_VENDOR.name); return; }
   const lock = readJson(uiLockPath()) || {};
@@ -386,6 +397,7 @@ function vendorUiSkill() {
   }
   if (exists(path.join(uiDir(), 'SKILL.md')) && lock.commit === commit) {
     ok('PINNED', `${UI_VENDOR.name} @ ${commit.slice(0, 9)} (unchanged)`);
+    writeUiRuffToml(); // copies vendored before the file existed get it too
     return;
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hybrid-vendor-ui-'));
@@ -417,6 +429,7 @@ function vendorUiSkill() {
       source: UI_VENDOR.repo, commit, license: UI_VENDOR.license, vendoredAt: today(), path: UI_VENDOR.path,
       note: 'Pinned copy, script paths rewritten to the repo root. Update with: node hybrid_workflow.mjs --update-skills, then review git diff.',
     }, null, 2)}\n`);
+    writeUiRuffToml();
     ok('VENDOR', `${UI_VENDOR.name} @ ${commit.slice(0, 9)}`);
     if (UPDATE_SKILLS) note('REVIEW', `${UI_VENDOR.name} updated: review the git diff of ${uiDir()} before committing.`);
   } finally {
