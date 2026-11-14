@@ -37,7 +37,7 @@ test('the user guide describes what the installer now does', () => {
   const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
   for (const phrase of [
     'implementation-record', 'docs/implementation/', 'impl-record', 'docs-build', '--docs-build',
-    'Zensical', '[docs-ok]', 'verify_before_reporting', '--local', 'updated Nov 13, 2026',
+    'Zensical', '[docs-ok]', 'verify_before_reporting', '--local', 'updated Nov 14, 2026',
   ]) {
     assert.ok(guide.includes(phrase), `guide lacks: ${phrase}`);
   }

@@ -1,6 +1,6 @@
 # Hybrid Workflow: Setup and User Guide
 
-Oct 8, 2026 · updated Nov 13, 2026 · @Karim Morad
+Oct 8, 2026 · updated Nov 14, 2026 · @Karim Morad
 
 ## Overview
 
@@ -17,12 +17,14 @@ Each job has exactly one owner:
 | Issue slicing, session handoff | Matt Pocock skills `to-tickets`, `handoff` (vendored at a pinned commit) |
 | UI and UX design guidance (opt-in, `--ui`) | `ui-ux-pro-max` skill (vendored at a pinned commit) |
 | Specialist review | `ml-correctness-reviewer` and `security-reviewer` agents |
+| Implementers, per-task reviewers and the plan check | `task-implementer`, `task-reviewer` and `plan-checker` agents, with the model, effort, turn limit and compaction window pinned |
 | Learning loop | `compound-learnings` skill, `docs/LESSONS.md`, `docs/standards/`, `docs/adr/` |
 | What was actually built, slice by slice | `implementation-record` skill, `docs/implementation/` |
 | Browsable documentation site | Zensical, built from `docs/` |
 | Lint, format, types, tests, dependency audit, security scan, secrets, architecture, records, docs build | `tools/quality-gate.mjs` |
 | Git safety and push gating | `.claude/hooks/git-safety.mjs` |
 | Large-file read guard | `.claude/hooks/read-guard.mjs` |
+| Reset reminder, compaction instructions and restore | `.claude/hooks/context-guard.mjs` |
 
 Requires Git and Node.js 18 or newer; Python projects use `uv`. Everything used is free and open source.
 
@@ -96,7 +98,7 @@ push the branch and open a PR. I'll merge it.
 ```
 
 5. Turn on branch protection on your Git host (see Git rules).
-6. Check what loaded: `/memory` lists `CLAUDE.md`, imported standards and rules; `/hooks` should show `git-safety`, `read-guard` and `py-format`. If a slash command is missing from the panel, run `claude` in VS Code's integrated terminal.
+6. Check what loaded: `/memory` lists `CLAUDE.md`, imported standards and rules; `/hooks` should show `git-safety`, `read-guard`, `py-format` and `context-guard`. If a slash command is missing from the panel, run `claude` in VS Code's integrated terminal.
 
 ## Choosing a mode
 
@@ -104,11 +106,11 @@ Use full mode for long-lived product code and minimal mode for small, throwaway 
 
 | Component | Minimal | Full |
 | --- | --- | --- |
-| Quality gate, CI, git-safety, read-guard and format hooks | yes | yes |
+| Quality gate, CI, git-safety, read-guard, context-guard and format hooks | yes | yes |
 | `core.md` and declared domain standards | yes | yes |
 | Covariate contract test template | yes | yes |
 | Workflow skills, Superpowers, code-simplifier | no | yes |
-| Reviewer agents (ML correctness, security) | no | yes |
+| Reviewer agents (ML correctness, security) and task agents (implementer, task reviewer, plan checker) | no | yes |
 | Implementation records and the documentation site | no | yes |
 | Architecture model and drift checks | no | yes |
 | `LESSONS.md`, ADRs, Context7 | no | yes |
@@ -175,9 +177,13 @@ Start any non-trivial task by asking Claude to use the `hybrid-workflow` skill (
 9. **Verify** by writing the slice summary, committing, running the full gate, then finishing the branch.
 10. **Compound** lessons with `compound-learnings` (required for L, recommended for M).
 
-**Resets.** At each reset point Claude writes a short resume note to `.superpowers/sdd/<slice>/resume.md` (branch, last commit, next task, open findings, pointing to the spec and plan rather than repeating them) and asks you to run `/clear`. Start the next session with "resume from `<path>`". Short sessions cost fewer tokens per turn and avoid compaction; the plan on disk stays the source of truth.
+**Resets.** At each reset point Claude writes a short resume note to `.superpowers/sdd/<slice>/resume.md` (branch, last commit, next task, open findings, pointing to the spec and plan rather than repeating them) and asks you to run `/clear`. Start the next session with "resume from `<path>`". Short sessions cost fewer tokens per turn and avoid compaction; the plan on disk stays the source of truth. During execution the reset comes when the `context-guard` hook reports the main conversation over `contextGuard.resetAtTokens` (250,000 tokens by default), or after 4 tasks, whichever comes first. In measured sessions the main conversation averaged 214,000 to 340,000 tokens per turn and peaked above 400,000 in nine sessions, so a count of tasks alone did not keep it small. The Superpowers ledger (`progress.md`) stays at one line per finished task; older detail moves to `progress-archive.md`.
 
-**Execution.** In `subagent-driven-development`, one reviewer per task applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Models by role: `sonnet` for implementers and per-task reviewers, `opus` for tasks the plan marks as hard (numerics, units, periods, solver logic) and for the final branch review, `haiku` for mechanical scans and searches. The plan marks each hard task.
+**Execution.** In `subagent-driven-development`, one reviewer per task applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Implementers run as the `task-implementer` agent and per-task reviewers as the `task-reviewer` agent, never as a general-purpose agent. Their files pin the model (`sonnet`), the effort, a turn limit (`maxTurns`) and a compaction window (`autoCompactWindow`). A task the plan marks as hard (numerics, units, periods, solver logic) gets `opus` on its dispatch, and so does the final branch review; searches get `haiku` or `sonnet` and never inherit the session model. The plan marks each hard task.
+
+**Why the limits.** In 26 measured sessions, subagents used 69% of all input tokens. Implementers took a median of 77 turns, and the half of them that passed 200,000 tokens of context used 89% of the implementers' input; one ran 290 turns and reached 904,000 tokens. A third of the dispatches went to `opus`, against the written rule. An agent that reaches its turn limit returns partial work: Claude reads its report and hands the rest to a fresh implementer as a new brief. A reviewer that stops early has not reviewed, and is run again.
+
+**Plan check.** Before execution starts, the `plan-checker` agent reads the plan with fresh eyes and confirms that every file, function, table, config key and command the plan cites as existing does exist as stated. It reports only mismatches. Reviewers are given the recorded decisions that apply (a decision register, ADRs) and do not re-open them.
 
 **Plans and runs.** The plan's header states how it will be executed (inline or with subagents), and Claude asks before changing that. The plan also marks the tasks that read or map real data; those are run against the real data, with the spec's own reconciliation checks, before review. Runs longer than a few minutes start in the background with a log file, and time estimates quote a measured duration or say that none exists.
 
@@ -221,6 +227,8 @@ Each check has a level in `tools/quality-gate.config.json`: `error` blocks, `war
 In full and minimal mode, a hook also formats every Python file Claude edits and shows it any remaining lint error immediately.
 
 The read-guard hook stops Claude from reading a whole text file larger than `readGuard.maxKB` (80 KB by default). Claude is told to Grep for the section it needs and Read that part with offset and limit. Images, PDFs and notebooks are exempt. `.claude/settings.json` blocks reads of `*.parquet` and `*.sqlite` entirely; inspect those with code. Both thresholds live in the gate config, and re-running the installer adds them to an existing config.
+
+The context-guard hook does three things. When the main conversation passes the reset budget, it tells Claude to finish the step in hand, write the resume note and ask you to run `/clear`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the newest resume note and ledger, and the list of path-scoped rules, because a compaction does not restore those until a matching file is read again. Keep a rule that must always hold in `CLAUDE.md` or in a rule file without `paths`.
 
 ## Git rules: pushing and merging
 
@@ -315,7 +323,7 @@ The principle: lessons that recur become rules; rules that are mechanical become
 
 - `docs/LESSONS.md`, `docs/standards/*.md`, `docs/adr/*.md`, `docs/architecture/*.c4`, `docs/implementation/*.md`: maintained by Claude, reviewed by you.
 - `zensical.toml` and `docs/index.md`: the documentation site's settings and landing page.
-- `tools/quality-gate.config.json`: check levels, tool versions, drift patterns, domains and folder mappings, read-guard and context-budget thresholds.
+- `tools/quality-gate.config.json`: check levels, tool versions, drift patterns, domains and folder mappings, read-guard and context-budget thresholds, the reset budget (`contextGuard.resetAtTokens`) and the task agents' settings (`agents`: `model`, `effort`, `maxTurns`, `autoCompactWindow`).
 - `CLAUDE.md` outside the marked block, `pyproject.toml`, CI files, `.claude/settings.json`, `.mcp.json`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`.
 
 Keep `docs/standards/` as a master copy you sync across repos; it becomes more valuable as each repo promotes lessons into it.
@@ -348,7 +356,7 @@ Re-run the installer any time; it is idempotent. It refreshes the files it manag
 | `.claude/hooks/*.mjs` | `docs/standards/*.md`, `docs/LESSONS.md`, `docs/adr/*` |
 | `.claude/skills/{hybrid-workflow, architecture-sync, compound-learnings, implementation-record}` | `docs/architecture/model.c4` |
 | | `docs/implementation/*`, `zensical.toml`, `docs/index.md` |
-| `.claude/agents/*-reviewer.md` | CI files, `pyproject.toml`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md` |
+| `.claude/agents/{*-reviewer, task-implementer, plan-checker}.md` | CI files, `pyproject.toml`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md` |
 | `docs/workflow/HOW_TO_RUN.md` | `CLAUDE.md` outside the marked block |
 | The index block inside `CLAUDE.md`, `.claude/rules/hybrid-standards-*.md` | `.claude/settings.json`, `.mcp.json` (keys merged in) |
 

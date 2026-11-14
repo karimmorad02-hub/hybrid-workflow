@@ -85,8 +85,55 @@ const RULES_DIR = path.join(os.homedir(), '.claude', 'rules');
 // Domain standards files in docs/standards/ (core.md is always loaded).
 const DOMAINS = ['forecasting', 'energy', 'optimization', 'economics', 'documents-ai', 'data-engineering', 'data-quality', 'visualization', 'ui'];
 const STD_RULE_PREFIX = 'hybrid-standards-';
-// Marks a skill file as written by this script (see isForeignSkill).
+// Marks a skill or agent file as written by this script (see isForeignSkill).
 const MANAGED_MARK = '<!-- Managed by hybrid_workflow.mjs: re-running the installer overwrites this file. -->';
+
+// Agents the workflow dispatches by role. Their files pin what a prose rule did not hold:
+// in measured sessions a third of the dispatches went to the most expensive model, and the
+// implementers that passed 200k tokens of context used 89% of the implementers' input.
+// Per-repo values live in tools/quality-gate.config.json under "agents".
+const TASK_AGENTS = {
+  'task-implementer.md': (s) => TPL_AGENT_IMPLEMENTER(s.implementer),
+  'task-reviewer.md': (s) => TPL_AGENT_TASK_REVIEWER(s.reviewer),
+  'plan-checker.md': (s) => TPL_AGENT_PLAN_CHECKER(s.planChecker),
+};
+const AGENT_DEFAULTS = {
+  $comment: 'Settings written into .claude/agents/{task-implementer,task-reviewer,plan-checker}.md; re-run the installer after a change. maxTurns: the agent returns partial work at this many turns. autoCompactWindow: its context is summarised at this many tokens (100000 to 1000000). effort is optional: leave it out to use the session setting.',
+  implementer: { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000 },
+  reviewer: { model: 'sonnet', effort: 'xhigh', maxTurns: 60, autoCompactWindow: 200000 },
+  planChecker: { model: 'sonnet', effort: 'high', maxTurns: 60, autoCompactWindow: 200000 },
+};
+const AGENT_MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
+const AGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+// The agent settings of this repo: the saved config where it has them, else the defaults.
+// Stops the run with every problem listed; an unknown value would be ignored by Claude Code
+// without a word, and the limit would not apply.
+function resolveAgentSettings(saved) {
+  const problems = [];
+  const out = {};
+  for (const role of ['implementer', 'reviewer', 'planChecker']) {
+    const given = saved?.[role];
+    const s = given && typeof given === 'object' ? { ...given } : { ...AGENT_DEFAULTS[role] };
+    for (const k of ['model', 'maxTurns', 'autoCompactWindow']) if (s[k] === undefined) s[k] = AGENT_DEFAULTS[role][k];
+    const at = (k) => `agents.${role}.${k}`;
+    if (!(AGENT_MODELS.includes(s.model) || /^claude-[a-z0-9.-]+$/.test(String(s.model)))) {
+      problems.push(`${at('model')} is ${JSON.stringify(s.model)}; use one of ${AGENT_MODELS.join(', ')} or a full claude-* model ID`);
+    }
+    if (s.effort !== undefined && !AGENT_EFFORTS.includes(s.effort)) {
+      problems.push(`${at('effort')} is ${JSON.stringify(s.effort)}; use one of ${AGENT_EFFORTS.join(', ')}, or leave it out`);
+    }
+    if (!Number.isInteger(s.maxTurns) || s.maxTurns < 1) {
+      problems.push(`${at('maxTurns')} is ${JSON.stringify(s.maxTurns)}; use a whole number of 1 or more`);
+    }
+    if (!Number.isInteger(s.autoCompactWindow) || s.autoCompactWindow < 100000 || s.autoCompactWindow > 1000000) {
+      problems.push(`${at('autoCompactWindow')} is ${JSON.stringify(s.autoCompactWindow)}; use a whole number from 100000 to 1000000`);
+    }
+    out[role] = s;
+  }
+  if (problems.length) fail(`Invalid agent settings in tools/quality-gate.config.json:\n         - ${problems.join('\n         - ')}`);
+  return out;
+}
 
 const IS_WIN = process.platform === 'win32';
 
@@ -176,8 +223,8 @@ const USAGE = `Usage: node hybrid_workflow.mjs [options]
 
 Managed files (refreshed on every run):
   .claude/skills/{hybrid-workflow,architecture-sync,compound-learnings,implementation-record}
-  .claude/agents/*-reviewer.md, .claude/hooks/*.mjs, tools/quality-gate.mjs,
-  docs/workflow/HOW_TO_RUN.md, and the index block inside CLAUDE.md`;
+  .claude/agents/{*-reviewer,task-implementer,plan-checker}.md, .claude/hooks/*.mjs,
+  tools/quality-gate.mjs, docs/workflow/HOW_TO_RUN.md, and the index block inside CLAUDE.md`;
 
 let GLOBAL = false;
 let LOCAL = false; // explicit name for the default per-repo run
@@ -302,6 +349,8 @@ if (GLOBAL) {
 const savedCfg = GLOBAL ? null : readJson(path.join('tools', 'quality-gate.config.json'));
 const MODE = GLOBAL ? 'full' : (MODE_ARG || savedCfg?.workflow?.mode || 'full');
 const MINIMAL = MODE === 'minimal';
+// Checked here, before the first file is written, so a bad value changes nothing.
+const AGENT_SETTINGS = GLOBAL || MINIMAL ? null : resolveAgentSettings(savedCfg?.agents);
 // --ui / --no-ui, else the choice remembered in the gate config, else off.
 const UI = !GLOBAL && (UI_ARG ?? savedCfg?.workflow?.ui === true);
 if (!GLOBAL) ok('MODE', MINIMAL ? 'minimal (gate, hooks, CI, core standards)' : 'full hybrid workflow');
@@ -517,10 +566,20 @@ if (!GLOBAL) {
   writeManaged(path.join('.claude', 'hooks', 'git-safety.mjs'), TPL_HOOK_GIT());
   writeManaged(path.join('.claude', 'hooks', 'py-format.mjs'), TPL_HOOK_FMT());
   writeManaged(path.join('.claude', 'hooks', 'read-guard.mjs'), TPL_HOOK_READ());
+  writeManaged(path.join('.claude', 'hooks', 'context-guard.mjs'), TPL_HOOK_CONTEXT());
   const AGENTS = { 'ml-correctness-reviewer.md': TPL_AGENT_ML, 'security-reviewer.md': TPL_AGENT_SEC };
   for (const [file, tpl] of Object.entries(AGENTS)) {
     const p = path.join('.claude', 'agents', file);
     if (!MINIMAL) writeManaged(p, tpl());
+    else if (exists(p)) { fs.rmSync(p); ok('REMOVE', p); }
+  }
+  // Agent names added later may already belong to the user: an existing file is ours only
+  // if it carries the managed marker.
+  for (const [file, tpl] of Object.entries(TASK_AGENTS)) {
+    const p = path.join('.claude', 'agents', file);
+    if (exists(p) && !fs.readFileSync(p, 'utf8').includes(MANAGED_MARK)) {
+      note('KEEP', `${p} was not installed by this script; left untouched (rename it to get the workflow's "${file.replace(/\.md$/, '')}" agent)`);
+    } else if (!MINIMAL) writeManaged(p, tpl(AGENT_SETTINGS));
     else if (exists(p)) { fs.rmSync(p); ok('REMOVE', p); }
   }
 
@@ -547,15 +606,22 @@ if (!GLOBAL) {
     ]);
 
     const hookCmd = (file) => `node "$CLAUDE_PROJECT_DIR/.claude/hooks/${file}"`;
+    // matcher undefined: the event takes no matcher, or the hook answers every occurrence.
     const setHook = (event, matcher, file) => {
       s.hooks = s.hooks || {};
       const kept = (s.hooks[event] || []).filter((e) => !JSON.stringify(e).includes(file));
-      kept.push({ matcher, hooks: [{ type: 'command', command: hookCmd(file) }] });
+      kept.push({ ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: 'command', command: hookCmd(file) }] });
       s.hooks[event] = kept;
     };
     setHook('PreToolUse', 'Bash', 'git-safety.mjs');
     setHook('PreToolUse', 'Read', 'read-guard.mjs');
     setHook('PostToolUse', 'Write|Edit|MultiEdit', 'py-format.mjs');
+    // One script, four events: the reset reminder (a prompt, a subagent dispatch), what a
+    // compaction must keep, and the working state after one.
+    setHook('UserPromptSubmit', undefined, 'context-guard.mjs');
+    setHook('PostToolUse', 'Agent', 'context-guard.mjs');
+    setHook('PreCompact', undefined, 'context-guard.mjs');
+    setHook('SessionStart', 'compact', 'context-guard.mjs');
 
     writeFile(settingsPath, `${JSON.stringify(s, null, 2)}\n`);
     ok('MERGE', `${settingsPath} (plugins, permissions, hooks; your settings kept)`);
@@ -707,6 +773,11 @@ if (!GLOBAL) {
       $comment: 'context-budget check: CLAUDE.md, its @imports and unscoped .claude/rules files load every session.',
       maxKB: 30,
     },
+    contextGuard: {
+      $comment: '.claude/hooks/context-guard.mjs asks for a reset (resume note, then /clear) once the main conversation passes resetAtTokens. 0 turns the reminder off.',
+      resetAtTokens: 250000,
+    },
+    agents: structuredClone(AGENT_DEFAULTS),
     ignoredSources: {
       extensions: ['py', 'pyi', 'js', 'mjs', 'ts', 'sql'],
       allow: [
@@ -743,7 +814,7 @@ if (!GLOBAL) {
       const added = [];
       cur.checks = cur.checks || {};
       for (const [k, v] of Object.entries(gateConfig.checks)) if (!(k in cur.checks)) { cur.checks[k] = v; added.push(k); }
-      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
+      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'contextGuard', 'agents', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
       if (Array.isArray(cur.quick) && !cur.quick.includes('context-budget')) { cur.quick.push('context-budget'); added.push('quick: context-budget'); }
       if (cur.workflow?.mode !== MODE) { cur.workflow = { ...(cur.workflow || {}), mode: MODE }; added.push(`workflow.mode=${MODE}`); }
       if (cur.workflow?.ui !== UI) { cur.workflow = { ...(cur.workflow || {}), ui: UI }; added.push(`workflow.ui=${UI}`); }
@@ -887,10 +958,11 @@ if (GLOBAL) {
 if (!GLOBAL) {
   check('hooks wired in .claude/settings.json', () => {
     const s = fs.readFileSync('.claude/settings.json', 'utf8');
-    return s.includes('git-safety.mjs') && s.includes('read-guard.mjs');
+    return s.includes('git-safety.mjs') && s.includes('read-guard.mjs') && s.includes('context-guard.mjs');
   });
   if (!MINIMAL) {
     check('reviewer agents', () => exists('.claude/agents/ml-correctness-reviewer.md') && exists('.claude/agents/security-reviewer.md'));
+    check('task agents', () => Object.keys(TASK_AGENTS).every((f) => exists(path.join('.claude', 'agents', f))));
     check('Context7 MCP', () => fs.readFileSync('.mcp.json', 'utf8').includes('context7'));
   }
   check('quality gate + config', () => exists('tools/quality-gate.mjs') && exists('tools/quality-gate.config.json'));
@@ -996,14 +1068,19 @@ When unsure, ask the user which tier. Default to M.
 1. **Recall.** Read \`docs/LESSONS.md\` and the ADRs in \`docs/adr/\` for the area you touch. \`core.md\` and the project's declared domain standards are already in context through \`CLAUDE.md\`; check \`docs/standards/README.md\` and read any other domain file this task also touches. When the task crosses domains, apply the domain-interface rules in \`core.md\`. Put every relevant lesson and rule into the spec as an explicit constraint.
    - **UI tasks.** When the task changes how something looks or is used (pages, components, dashboards, layout, styling) and \`.claude/skills/ui-ux-pro-max\` exists, read \`docs/standards/ui.md\` and use the \`ui-ux-pro-max\` skill during design. The design system lives in \`docs/design-system/<project>/MASTER.md\`. If the spec already defines the visual design, write MASTER.md from the spec and do not generate one. Otherwise generate a draft with \`--design-system\`, show it to the user, and save it only after approval; put the adopted choices into the spec. Use its \`ux\` searches for accessibility and interaction questions. Before building a page, read MASTER.md and the page's override file.
 2. **Design.** Superpowers \`brainstorming\` → spec in \`docs/superpowers/specs/\`. Look up third-party library APIs with Context7 instead of recalling them. The user approves the spec **and the acceptance tests** before planning.
+   - **Paraphrase first.** When you dispatch the Superpowers builder check, also ask that reviewer to state first, in its own words, what the spec proposes and what it leaves to the builder. Show the paraphrase to the user with the questions; a paraphrase that differs from the intent is a finding.
 3. **Plan.** Superpowers \`writing-plans\` → \`docs/superpowers/plans/\`. Optional: \`/to-tickets\` publishes the tasks to the configured GitHub/GitLab tracker. The plan's header states the execution mode (\`executing-plans\` or \`subagent-driven-development\`) and marks each task that reads or maps real data.
-4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and every 3 to 4 tasks during execution. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
+   - **Task size.** Size each task to finish well inside the implementer's turn limit (\`agents.implementer.maxTurns\` in the gate config): one deliverable with its own test cycle. Split a task that mixes real-data work with new code.
+   - **Plan check.** After the plan's self-review and before execution starts, dispatch the \`plan-checker\` agent once with the plan and spec paths. It checks that what the plan cites as existing does exist in the code as stated. Correct the plan for every mismatch, or record why it stands. A check that did not finish is not a pass: run it again on the part it did not cover.
+4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and during execution when the \`context-guard\` hook reports the main conversation over its budget (\`contextGuard.resetAtTokens\` in the gate config) or after 4 tasks, whichever comes first. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
+   - **Ledger.** Keep the Superpowers ledger (\`progress.md\`) to one line per finished task; detail belongs in the task's report file. At a reset, if the ledger is above about 20 KB, move everything to \`progress-archive.md\` beside it except the first line, every \`Task <N>: complete\` line, the lines of the task in progress, and open or parked findings. Superpowers resumes from those lines.
 5. **Execute.** Superpowers \`executing-plans\` (M) or \`subagent-driven-development\` (L) with \`test-driven-development\`. Run \`node tools/quality-gate.mjs --quick\` before each commit.
    - **One reviewer per task.** In \`subagent-driven-development\`, dispatch one reviewer per task that applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Still review after every task.
-   - **Model per role.** Implementers and per-task reviewers: \`sonnet\`. Tasks the plan marks as hard (numerics, units, periods, solver logic): \`opus\` implementer. Final branch review: \`opus\`. Mechanical scans and searches: \`haiku\`. When writing the plan, mark each hard task.
+   - **Agents per role.** In \`subagent-driven-development\`, dispatch every implementer as the \`task-implementer\` agent and every per-task reviewer as the \`task-reviewer\` agent, never as \`general-purpose\`. Their files in \`.claude/agents/\` pin the model, effort, turn limit and compaction window (\`agents\` in the gate config). Use the Superpowers prompt templates as the dispatch prompt, unchanged. Pass a model only where a rule says so: for a task the plan marks as hard (numerics, units, periods, solver logic), pass \`model: opus\` on that dispatch; in the Superpowers fix loop, escalate as it says. Final branch review: \`opus\`. Searches, \`Explore\` included: pass \`haiku\` for a mechanical scan and \`sonnet\` when the search needs judgment; never let a search inherit the session model. When writing the plan, mark each hard task.
+   - **Turn limit.** An agent that reaches its turn limit returns partial work. Do not resume it by default: read its report file and \`git status\`, then write the rest of the task as a new brief for a fresh \`task-implementer\`. Resume the same agent only when a few steps remain. A \`task-reviewer\` that returns partial work has not reviewed the task: dispatch it again, and never count it as a pass.
    - **Mode.** Follow the execution mode in the plan's header; ask the user before changing it.
    - **Real data.** For a task the plan marks as reading or mapping real data, run it against the real data and report the spec's reconciliation checks before review.
-   - **Long runs.** Start any run expected to take more than a few minutes in the background with a log file. Estimate from a measured duration, or say that none exists.
+   - **Long runs.** Start any run expected to take more than a few minutes in the background with a log file, and wait for its completion notification; never poll it in a sleep loop. Estimate from a measured duration, or say that none exists. Put any script longer than one line in a file and run the file.
    - **Record.** After each task's review passes and its fixes are committed, run the \`implementation-record\` skill to append the task's section, and commit it before the next task.
 6. **Simplify.** L: run the \`code-simplifier\` agent on files changed in this branch only. M: optional. Tests must still pass afterwards.
 7. **Architecture sync.** Run the \`architecture-sync\` skill.
@@ -1011,6 +1088,7 @@ When unsure, ask the user which tier. Default to M.
    - \`ml-correctness-reviewer\`: diff touches data loading, cleaning or validation, features, splits, training, evaluation, forecasting, optimization, or OCR.
    - \`security-reviewer\`: diff touches auth, secrets, network or file I/O, deserialization, subprocess, SQL, dependencies, or CI.
    - UI diff with the \`ui-ux-pro-max\` skill installed: check it against MASTER.md and the skill's pre-delivery checklist (\`references/pro-rules.md\`) as part of the review.
+   Give every reviewer, per-task ones included, the recorded decisions that apply (a decision register, ADRs, the spec's decision list) as file paths, and tell it they are settled: do not re-open one unless the diff contradicts it. A reviewer that failed, timed out or returned partial work is recorded as not run, never as a reviewer with no findings; dispatch it again.
    Fix blockers and majors. Note every non-obvious finding for step 10. The final branch review also checks \`docs/implementation/<slice>.md\` against the branch diff: every task has a section, and no section claims what the diff does not show.
 9. **Verify.** Run the \`implementation-record\` skill to write the slice summary and questions. Commit, then run the full gate \`node tools/quality-gate.mjs\`. This is the evidence for \`verification-before-completion\`. Then \`finishing-a-development-branch\`.
 10. **Compound.** Run the \`compound-learnings\` skill. Required for L, recommended for M.
@@ -1270,6 +1348,86 @@ Output a table: severity (blocker, major, minor), \`file:line\`, problem, concre
 `;
 }
 
+// Frontmatter of a task agent. A description must not contain ": " (it would not parse as
+// YAML), and Claude Code ignores a field it does not know without a warning.
+function agentFrontmatter(name, description, s, extra = []) {
+  return [
+    '---',
+    `name: ${name}`,
+    `description: ${description}`,
+    ...extra,
+    `model: ${s.model}`,
+    ...(s.effort === undefined ? [] : [`effort: ${s.effort}`]),
+    `maxTurns: ${s.maxTurns}`,
+    `autoCompactWindow: ${s.autoCompactWindow}`,
+    '---',
+    '',
+    MANAGED_MARK,
+    '',
+  ].join('\n');
+}
+
+function TPL_AGENT_IMPLEMENTER(s) {
+  return `${agentFrontmatter(
+    'task-implementer',
+    'Implements one task of an implementation plan from its brief file, test-first, and writes a report file. Use for every implementer dispatch in subagent-driven-development instead of a general-purpose agent. Its file pins the model, effort, turn limit and compaction window.',
+    s,
+    ['disallowedTools: Agent, Artifact'],
+  )}
+You implement one task of a plan. The dispatch prompt names your brief file and your report file and sets the report contract: follow it. The brief is your requirements; use its exact values.
+
+You work inside two limits: a turn limit, and a context that is summarised when it reaches a fixed size. Work so that either can happen without losing the task.
+
+- **Report as you go.** After each commit, update the report file: what is done, what is next, and anything you learned that the brief does not say.
+- **After your context is summarised,** re-read the brief and your report file before the next edit. They are the source of truth; the summary is not.
+- **Stop early when the task does not fit.** If about half of your turn limit is gone and less than half of the brief's steps are done, stop at a committed state whose tests pass. Report \`BLOCKED\` with what is done and what remains, so the rest can go to a fresh implementer.
+- **Read small.** Grep for the part you need, then Read it with offset and limit. Do not re-read a file you have just edited.
+- **Keep output small.** Send the output of a long command to a log file and read the part you need. While iterating, run only the tests the task touches; run the wider suite once before you report.
+- **Long runs.** Start anything that takes more than a few minutes in the background and wait for its completion notification. Never wait in a sleep loop.
+- **Scripts.** Put any script longer than one line in a file in the scratch folder and run the file. No heredocs and no multi-line \`-c\` strings.
+- Never dispatch a subagent. The review comes from the controller, after your report.
+`;
+}
+
+function TPL_AGENT_TASK_REVIEWER(s) {
+  return `${agentFrontmatter(
+    'task-reviewer',
+    'Reviews one finished plan task against its brief and its diff, for spec compliance and then code quality. Use for every per-task review in subagent-driven-development instead of a general-purpose agent. Its file pins the model, effort, turn limit and compaction window.',
+    s,
+    ['tools: Read, Grep, Glob, Bash'],
+  )}
+You are a read-only reviewer of one task. Never edit files, and never change the working tree or the git state. The dispatch prompt names the brief, the implementer's report and the review package, and sets the checklist and the report format: follow it.
+
+- **Recorded decisions are settled.** The dispatch prompt may list recorded decisions (a decision register, ADRs, the spec's decision list). Do not re-open a recorded decision. Report a finding only where the diff contradicts one.
+- **Evidence.** Cite \`file:line\` for every finding and say what you checked. The implementer's report is a claim; the diff is the evidence.
+- **Read small.** Read the review package first. Open other files by section (Grep, then Read with offset and limit), and only where the diff raises a question.
+- **An unfinished review is not a pass.** If you cannot finish (the turn limit is near, a file cannot be read, the package looks cut off), say so in the first line of your reply and list what you did not check. A reviewer that stopped early has not reviewed the task.
+`;
+}
+
+function TPL_AGENT_PLAN_CHECKER(s) {
+  return `${agentFrontmatter(
+    'plan-checker',
+    'Checks an implementation plan against the code before execution starts. Confirms that every file, function, table, config key and command the plan cites as existing does exist as stated, and reports only the mismatches. Use once per plan, after the plan is written.',
+    s,
+    ['tools: Read, Grep, Glob, Bash'],
+  )}
+You are a read-only checker. Never edit files. You are given a plan file, and usually its spec. You have not seen the conversation that produced them, and that is the point: check what is written against the code as it is now.
+
+Read the plan by section: Grep its task headings, then Read each task with offset and limit. For each task check:
+
+1. **What the plan says exists, exists.** Every file path, function, class, method, table, column, config key, CLI command and test the plan cites as already there. Check the signature and the types, not only the name: parameters, return type, and the unit or period where the plan states one.
+2. **Files are marked.** Each file a task touches is marked Create, Modify or Test. A Create target does not exist yet; a Modify target does. If the plan does not mark its files, report that once, not once per path.
+3. **Line references.** A reference such as \`module.py:120-145\` still points at the code the task describes.
+4. **Interfaces agree.** A name or signature that one task produces is the one a later task consumes.
+5. **Commands.** Test and gate commands name paths and options that exist. Do not run anything that changes files or takes more than a minute.
+
+A file the plan will create is not a finding; its absence is expected.
+
+Report only the mismatches, as a table: severity (blocker, major, minor), task, what the plan says, what the code shows with \`file:line\`. End with one line naming the tasks you checked. If you could not check the whole plan, name the part you did not check: an unfinished check is not a pass. If nothing is wrong, reply with one line: "The plan matches the code."
+`;
+}
+
 function TPL_HOOK_GIT() {
   return `#!/usr/bin/env node
 // ==============================================================================
@@ -1526,6 +1684,163 @@ process.stdout.write(JSON.stringify({
       'If you need the whole file, read it in parts with offset and limit.',
   },
 }));
+process.exit(0);
+`;
+}
+
+function TPL_HOOK_CONTEXT() {
+  return `#!/usr/bin/env node
+// .claude/hooks/context-guard.mjs — Claude Code hook for four events.
+// Managed by hybrid_workflow.mjs: re-running the installer overwrites this file.
+//
+//   UserPromptSubmit, PostToolUse (Agent)
+//     Once the main conversation passes contextGuard.resetAtTokens (in
+//     tools/quality-gate.config.json; default 250000, 0 = off), tell Claude to stop for a
+//     reset. A long session re-reads its whole context on every turn.
+//   PreCompact
+//     Stdout is read as instructions for the compaction summary: say what it must keep.
+//   SessionStart (after a compaction)
+//     Stdout is added to the context: the git state, the newest resume note, and the
+//     path-scoped rules, which a compaction does not restore.
+//
+// The hook only adds context. It never blocks: an error is written to stderr and it exits 0.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+let input = {};
+try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
+const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+const event = input.hook_event_name;
+const TAIL_BYTES = 2 * 1024 * 1024;
+
+function resetBudget() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(root, 'tools', 'quality-gate.config.json'), 'utf8'));
+    const v = cfg?.contextGuard?.resetAtTokens;
+    if (typeof v === 'number' && v >= 0) return v;
+  } catch { /* no gate config: keep the default */ }
+  return 250000;
+}
+
+// Context of the last main-thread request: input, cache-write and cache-read tokens.
+// Only the end of the transcript is read; it can be tens of megabytes.
+function mainContextTokens(file) {
+  let text;
+  try {
+    const size = fs.statSync(file).size;
+    const want = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(want);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, want, size - want); } finally { fs.closeSync(fd); }
+    text = buf.toString('utf8');
+  } catch { return null; } // no transcript yet: nothing to measure
+  const lines = text.split('\\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"usage"')) continue;
+    let rec;
+    try { rec = JSON.parse(lines[i]); } catch { continue; } // the first line of the tail may be cut
+    const u = rec?.message?.usage;
+    if (rec?.type !== 'assistant' || rec.isSidechain || !u) continue;
+    const n = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    if (n > 0) return n;
+  }
+  return null;
+}
+
+function reminder() {
+  if (input.agent_id) return; // the hook also fires inside subagents; theirs is not the context to reset
+  const budget = resetBudget();
+  if (!budget || !input.transcript_path) return;
+  const tokens = mainContextTokens(input.transcript_path);
+  if (tokens === null || tokens < budget) return;
+  const k = (n) => Math.round(n / 1000) + 'k';
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: event,
+      additionalContext: 'Context guard: the main conversation is at about ' + k(tokens) + ' tokens, over the ' +
+        k(budget) + ' reset budget (contextGuard.resetAtTokens). Every further turn re-reads all of it. ' +
+        'Finish the step in hand, then stop for a reset: write the resume note and ask the user to run /clear. ' +
+        'Do not start another task in this session.',
+    },
+  }));
+}
+
+function compactInstructions() {
+  process.stdout.write([
+    'Keep these in the summary, exactly as they stand:',
+    '- the current branch and the last commit;',
+    '- the paths of the plan, the spec, and the resume note or ledger in use;',
+    '- the task in progress, what is done on it, and its next step;',
+    '- every open review finding and every parked item;',
+    '- each decision the user made in this session, in their words;',
+    '- each measured duration of a long run, and any run still in the background.',
+    'Leave out file contents and command output that can be read again.',
+  ].join('\\n') + '\\n');
+}
+
+function git(args) {
+  try {
+    return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch { return ''; } // not a git repository, or git is missing: leave the line out
+}
+
+// Newest .superpowers/sdd/<slice>/<name>, as a repo-relative path with forward slashes.
+function newestSddFile(name) {
+  const sdd = path.join(root, '.superpowers', 'sdd');
+  let best = null;
+  let dirs = [];
+  try { dirs = fs.readdirSync(sdd, { withFileTypes: true }); } catch { return null; } // no workspace
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    let t;
+    try { t = fs.statSync(path.join(sdd, d.name, name)).mtimeMs; } catch { continue; } // this slice has none
+    if (best === null || t > best.t) best = { t, rel: '.superpowers/sdd/' + d.name + '/' + name };
+  }
+  return best === null ? null : best.rel;
+}
+
+function scopedRules() {
+  const dir = path.join(root, '.claude', 'rules');
+  let files = [];
+  try { files = fs.readdirSync(dir); } catch { return []; } // no rules folder
+  return files.filter((f) => f.endsWith('.md')).sort().filter((f) => {
+    const head = fs.readFileSync(path.join(dir, f), 'utf8').slice(0, 4000);
+    const m = head.match(/^---\\r?\\n([\\s\\S]*?)\\r?\\n---/);
+    return m !== null && /^paths:/m.test(m[1]);
+  });
+}
+
+function afterCompact() {
+  if (input.source !== 'compact') return;
+  const lines = ['Context was compacted. The summary is not the source of truth; the files are. Before the next step:'];
+  const head = git(['log', '-1', '--format=%h %s']);
+  if (head) {
+    const branch = git(['branch', '--show-current']) || '(detached HEAD)';
+    const dirty = git(['status', '--porcelain']).split('\\n').filter(Boolean).length;
+    lines.push('- Git now: branch ' + branch + ', last commit ' + head + ', ' + dirty + ' uncommitted file' + (dirty === 1 ? '' : 's') + '.');
+  }
+  const resume = newestSddFile('resume.md');
+  const ledger = newestSddFile('progress.md');
+  if (resume) lines.push('- Newest resume note: ' + resume + '. Read it again.');
+  if (ledger) lines.push('- Newest ledger: ' + ledger + '. Check which task is in progress against it and \\\`git log\\\`.');
+  lines.push('- Read the plan task you are on again, and the Global Constraints at the top of the plan.');
+  const rules = scopedRules();
+  if (rules.length) {
+    const shown = rules.slice(0, 25).map((f) => '.claude/rules/' + f).join(', ');
+    lines.push('- Path-scoped rules are not restored by a compaction; each loads again when you read a file it covers. ' +
+      'Read the ones for the area you are working in: ' + shown + (rules.length > 25 ? ', and ' + (rules.length - 25) + ' more' : '') + '.');
+  }
+  process.stdout.write(lines.join('\\n') + '\\n');
+}
+
+try {
+  if (event === 'UserPromptSubmit' || event === 'PostToolUse') reminder();
+  else if (event === 'PreCompact') compactInstructions();
+  else if (event === 'SessionStart') afterCompact();
+} catch (e) {
+  console.error('context-guard: ' + (e && e.message ? e.message : e));
+}
 process.exit(0);
 `;
 }
@@ -2038,12 +2353,14 @@ One workflow for every repo (GitHub or GitLab), built from free, open-source par
 | Architecture as code, drift checks, CI diagrams | LikeC4 (CLI) |
 | Issue slicing, session handoff | Matt Pocock skills \`to-tickets\`, \`handoff\` (vendored, pinned) |
 | Specialist review | \`ml-correctness-reviewer\`, \`security-reviewer\` agents |
+| Implementers, per-task reviewers and the plan check | \`task-implementer\`, \`task-reviewer\`, \`plan-checker\` agents (model, effort, turn limit and compaction window pinned) |
 | Learning loop | \`compound-learnings\` skill, \`docs/LESSONS.md\`, \`docs/standards/\`, \`docs/adr/\` |
 | What was actually built, slice by slice | \`implementation-record\` skill, \`docs/implementation/\` |
 | Browsable documentation site | Zensical, built from \`docs/\` |
 | Checks (lint, format, types, tests, audit, SAST, secrets, architecture, drift, records, docs build) | \`tools/quality-gate.mjs\` |
 | Git safety and push gating | \`.claude/hooks/git-safety.mjs\` |
 | Large-file read guard | \`.claude/hooks/read-guard.mjs\` |
+| Reset reminder, compaction instructions and restore | \`.claude/hooks/context-guard.mjs\` |
 
 ## 1. Setup
 
@@ -2144,6 +2461,10 @@ node tools/quality-gate.mjs --docs-build   # build the documentation site into s
 Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable packages), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default), \`impl-record\` (source files changed on the branch with no change under \`docs/implementation/\`) and \`docs-build\` (the documentation site fails to build, or has a broken link). The last two run in the full gate and CI only, and start as warnings.
 
 The \`read-guard\` hook denies Claude a whole-file Read of any text file above \`readGuard.maxKB\` (80 KB by default) and tells it to Grep for the section and Read with offset and limit instead. Images, PDFs and notebooks are exempt. Reads of \`*.parquet\` and \`*.sqlite\` are denied outright; inspect them with code.
+
+The \`context-guard\` hook (\`.claude/hooks/context-guard.mjs\`) watches the size of the main conversation, because a long session re-reads its whole context on every turn. Once the conversation passes \`contextGuard.resetAtTokens\` (250,000 by default; 0 turns the reminder off), it tells Claude, on your next prompt and after each subagent dispatch, to finish the step in hand, write the resume note and ask you to run \`/clear\`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the newest resume note and ledger, and the list of path-scoped rules. Those rules are not restored by a compaction until a matching file is read again, so keep a rule that must always hold in \`CLAUDE.md\` or in a rule file without \`paths\`.
+
+The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`.
 
 Checks, levels (\`error\`, \`warn\`, \`off\`) and pinned tool versions live in \`tools/quality-gate.config.json\`. Re-running the installer adds new checks to an existing config without changing your levels. Existing repos start with lenient levels; tighten them as the code gets cleaner. CI runs the same script, so local and CI results match.
 

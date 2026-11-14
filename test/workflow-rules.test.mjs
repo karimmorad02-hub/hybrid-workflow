@@ -1,0 +1,79 @@
+// The workflow skill, the manual and the user guide state the rules that came out of
+// measuring real sessions: agents per role, turn limits, resets on a context budget,
+// a plan check against the code, and what a reviewer is given.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+import { HW, fullInstall, makeRepo, read, runInstaller } from './helpers.mjs';
+
+let shared;
+const installed = () => (shared ||= fullInstall());
+
+function assertPhrases(text, phrases, what) {
+  for (const phrase of phrases) assert.ok(text.includes(phrase), `${what} lacks: ${phrase}`);
+}
+
+test('the skill dispatches the task agents and never a general-purpose implementer', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '`task-implementer`', '`task-reviewer`', 'never as `general-purpose`',
+    'pass `model: opus` on that dispatch', 'never let a search inherit the session model',
+  ], 'skill');
+  assert.doesNotMatch(skill, /\*\*Model per role\.\*\*/, 'the prose-only model rule should be gone');
+});
+
+test('the skill says what to do when an agent reaches its turn limit', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '**Turn limit.**', 'returns partial work', 'Do not resume it by default',
+    'a new brief', 'has not reviewed', 'never count it as a pass',
+    'well inside the implementer\'s turn limit',
+  ], 'skill');
+});
+
+test('the skill resets on a context budget and keeps the ledger short', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '`context-guard`', '`contextGuard.resetAtTokens`', 'whichever comes first',
+    'progress.md', '`Task <N>: complete`', 'progress-archive.md',
+  ], 'skill');
+});
+
+test('the skill checks the plan against the code and gives reviewers the recorded decisions', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '`plan-checker`', 'before execution starts', 'in its own words',
+    'recorded decisions', 'do not re-open', 'not run',
+  ], 'skill');
+});
+
+test('the skill forbids sleep loops and inline scripts in long runs', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, ['sleep loop', 'completion notification', 'in a file'], 'skill');
+});
+
+test('the manual documents the agents, the hook and their settings', () => {
+  const manual = read(installed(), 'docs/workflow/HOW_TO_RUN.md');
+  assertPhrases(manual, [
+    '`task-implementer`', '`task-reviewer`', '`plan-checker`', 'context-guard.mjs',
+    '`agents`', 'maxTurns', 'autoCompactWindow', '`contextGuard.resetAtTokens`',
+    'not restored', '2.1.296',
+  ], 'manual');
+});
+
+test('--help lists the new managed files', () => {
+  const r = runInstaller(makeRepo(), ['--help']);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /task-implementer/);
+  assert.match(r.out, /plan-checker/);
+});
+
+test('the user guide describes the agents, the hook and the measured reasons', () => {
+  const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
+  assertPhrases(guide, [
+    '`task-implementer`', '`task-reviewer`', '`plan-checker`', 'context-guard',
+    '`contextGuard.resetAtTokens`', 'maxTurns', 'autoCompactWindow', 'updated Nov 14, 2026',
+  ], 'guide');
+});
