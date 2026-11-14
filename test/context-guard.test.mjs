@@ -198,6 +198,35 @@ test('it names the resume note of the current branch, not a newer note of anothe
   assert.doesNotMatch(r.out, /other-slice/, 'the note of another branch was offered');
 });
 
+// A note states its own branch on a line that says "Branch" first; it may also mention
+// the branch of a session next to it.
+const PASSING_MENTION = (branch) =>
+  `| Branch | \`feat/other-work\`. Not pushed |\n- **Another session works in the main tree** on \`${branch}\`. Do not edit there.\n`;
+
+test('a newer note that only mentions the branch in passing does not win', () => {
+  const repo = repoWithHook();
+  const branch = git(repo, 'branch', '--show-current');
+  setResumeNotes(repo, [
+    ['this-slice', `- Branch \`${branch}\`. Nothing pushed. Next: Task 4.\n`, 24],
+    ['other-slice', PASSING_MENTION(branch), 0],
+  ]);
+  const r = afterCompaction(repo);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Resume note for this branch: \.superpowers\/sdd\/this-slice\/resume\.md/);
+  assert.doesNotMatch(r.out, /other-slice/, 'the note of another branch was offered');
+});
+
+test('a note that only mentions the branch in passing is not taken as its note', () => {
+  const repo = repoWithHook();
+  const branch = git(repo, 'branch', '--show-current');
+  setResumeNotes(repo, [['other-slice', PASSING_MENTION(branch), 0]]);
+  const r = afterCompaction(repo);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /No resume note names/);
+  assert.doesNotMatch(r.out, /Resume note for this branch/);
+  assert.match(r.out, /other-slice/, 'the note is still listed, for Claude to judge');
+});
+
 test('a branch whose name only starts or ends the same is another branch', () => {
   const repo = repoWithHook();
   const branch = git(repo, 'branch', '--show-current');

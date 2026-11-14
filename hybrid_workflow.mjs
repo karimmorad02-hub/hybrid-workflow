@@ -1072,7 +1072,7 @@ When unsure, ask the user which tier. Default to M.
 3. **Plan.** Superpowers \`writing-plans\` → \`docs/superpowers/plans/\`. Optional: \`/to-tickets\` publishes the tasks to the configured GitHub/GitLab tracker. The plan's header states the execution mode (\`executing-plans\` or \`subagent-driven-development\`) and marks each task that reads or maps real data.
    - **Task size.** Size each task to finish well inside the implementer's turn limit (\`agents.implementer.maxTurns\` in the gate config): one deliverable with its own test cycle. Split a task that mixes real-data work with new code.
    - **Plan check.** After the plan's self-review and before execution starts, dispatch the \`plan-checker\` agent once with the plan and spec paths. It checks that what the plan cites as existing does exist in the code as stated. Correct the plan for every mismatch, or record why it stands. A check that did not finish is not a pass: run it again on the part it did not cover.
-4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and during execution when the \`context-guard\` hook reports the main conversation over its budget (\`contextGuard.resetAtTokens\` in the gate config) or after 4 tasks, whichever comes first. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
+4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and during execution when the \`context-guard\` hook reports the main conversation over its budget (\`contextGuard.resetAtTokens\` in the gate config) or after 4 tasks, whichever comes first. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". State the branch on a line that begins "Branch \`<name>\`": after a compaction the \`context-guard\` hook finds this session's note by that line. You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
    - **Ledger.** Keep the Superpowers ledger (\`progress.md\`) to one line per finished task; detail belongs in the task's report file. At a reset, if the ledger is above about 20 KB, move everything to \`progress-archive.md\` beside it except the first line, every \`Task <N>: complete\` line, the lines of the task in progress, and open or parked findings. Superpowers resumes from those lines.
 5. **Execute.** Superpowers \`executing-plans\` (M) or \`subagent-driven-development\` (L) with \`test-driven-development\`. Run \`node tools/quality-gate.mjs --quick\` before each commit.
    - **One reviewer per task.** In \`subagent-driven-development\`, dispatch one reviewer per task that applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Still review after every task.
@@ -1700,8 +1700,8 @@ function TPL_HOOK_CONTEXT() {
 //   PreCompact
 //     Stdout is read as instructions for the compaction summary: say what it must keep.
 //   SessionStart (after a compaction)
-//     Stdout is added to the context: the git state, the resume note that names the
-//     current branch, and the path-scoped rules, which a compaction does not restore.
+//     Stdout is added to the context: the git state, the resume note that states the
+//     current branch as its own, and the path-scoped rules, which a compaction does not restore.
 //
 // The hook only adds context. It never blocks: an error is written to stderr and it exits 0.
 import { execFileSync } from 'node:child_process';
@@ -1817,13 +1817,16 @@ function resumeNotes() {
   return notes.sort((a, b) => b.t - a.t);
 }
 
-// True when the text names the branch itself, not a longer name that contains it.
-function namesBranch(text, branch) {
+// True when the note states the branch as its own: a line that says "Branch" and then the
+// branch itself, not a longer name that contains it. A note also mentions other branches
+// in passing (a session next to it, the branch it forked from); those do not count.
+function statesBranch(text, branch) {
   const partOfName = /[\\w/-]/;
   for (let i = text.indexOf(branch); i !== -1; i = text.indexOf(branch, i + 1)) {
     const before = text[i - 1];
     const after = text[i + branch.length];
-    if (!(before && partOfName.test(before)) && !(after && partOfName.test(after))) return true;
+    if ((before && partOfName.test(before)) || (after && partOfName.test(after))) continue;
+    if (/\\bbranch\\b/i.test(text.slice(text.lastIndexOf('\\n', i - 1) + 1, i))) return true;
   }
   return false;
 }
@@ -1849,11 +1852,11 @@ function afterCompact() {
     lines.push('- Git now: branch ' + (branch || '(detached HEAD)') + ', last commit ' + head + ', ' + dirty + ' uncommitted file' + (dirty === 1 ? '' : 's') + '.');
   }
   const notes = resumeNotes();
-  const mine = branch ? notes.find((n) => namesBranch(n.text, branch)) : undefined;
+  const mine = branch ? notes.find((n) => statesBranch(n.text, branch)) : undefined;
   if (mine) {
     lines.push('- Resume note for this branch: ' + mine.rel + '. Read it again.');
   } else if (notes.length) {
-    lines.push('- No resume note names this branch. Notes found, newest first: ' + notes.slice(0, 5).map((n) => n.rel).join(', ') +
+    lines.push('- No resume note names this branch as its own. Notes found, newest first: ' + notes.slice(0, 5).map((n) => n.rel).join(', ') +
       (notes.length > 5 ? ', and ' + (notes.length - 5) + ' more' : '') + '. Read the one for the work in hand, if there is one.');
   }
   const ledger = newestSddFile('progress.md');
@@ -2496,7 +2499,7 @@ Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable package
 
 The \`read-guard\` hook denies Claude a whole-file Read of any text file above \`readGuard.maxKB\` (80 KB by default) and tells it to Grep for the section and Read with offset and limit instead. Images, PDFs and notebooks are exempt. Reads of \`*.parquet\` and \`*.sqlite\` are denied outright; inspect them with code.
 
-The \`context-guard\` hook (\`.claude/hooks/context-guard.mjs\`) watches the size of the main conversation, because a long session re-reads its whole context on every turn. Once the conversation passes \`contextGuard.resetAtTokens\` (250,000 by default; 0 turns the reminder off), it tells Claude, on your next prompt and after each subagent dispatch, to finish the step in hand, write the resume note and ask you to run \`/clear\`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that names the current branch (or the list of notes when none does), the newest ledger, and the list of path-scoped rules. Those rules are not restored by a compaction until a matching file is read again, so keep a rule that must always hold in \`CLAUDE.md\` or in a rule file without \`paths\`.
+The \`context-guard\` hook (\`.claude/hooks/context-guard.mjs\`) watches the size of the main conversation, because a long session re-reads its whole context on every turn. Once the conversation passes \`contextGuard.resetAtTokens\` (250,000 by default; 0 turns the reminder off), it tells Claude, on your next prompt and after each subagent dispatch, to finish the step in hand, write the resume note and ask you to run \`/clear\`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that states the current branch as its own (or the list of notes when none does), the newest ledger, and the list of path-scoped rules. Those rules are not restored by a compaction until a matching file is read again, so keep a rule that must always hold in \`CLAUDE.md\` or in a rule file without \`paths\`.
 
 The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`.
 

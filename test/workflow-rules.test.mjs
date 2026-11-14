@@ -41,6 +41,11 @@ test('the skill resets on a context budget and keeps the ledger short', () => {
   ], 'skill');
 });
 
+test('the skill tells a resume note to state its branch the way the context-guard hook reads it', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, ['Branch `<name>`', 'finds this session\'s note by that line'], 'skill');
+});
+
 test('the skill checks the plan against the code and gives reviewers the recorded decisions', () => {
   const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
   assertPhrases(skill, [
