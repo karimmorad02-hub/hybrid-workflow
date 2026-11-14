@@ -42,3 +42,12 @@ test('the user guide describes what the installer now does', () => {
     assert.ok(guide.includes(phrase), `guide lacks: ${phrase}`);
   }
 });
+
+test('the manual and the user guide explain slice diagrams', () => {
+  const manual = read(fullInstall(), 'docs/workflow/HOW_TO_RUN.md');
+  const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
+  for (const [name, text] of [['manual', manual], ['guide', guide]]) {
+    assert.ok(text.includes('docs/implementation/diagrams/'), `${name} lacks the diagrams folder`);
+    assert.ok(text.includes('only the person drawing needs Archify'), `${name} lacks who needs Archify`);
+  }
+});

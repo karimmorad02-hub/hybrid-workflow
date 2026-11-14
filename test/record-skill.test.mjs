@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { commitAll, fullInstall, git, has, makeRepo, read, runInstaller, write } from './helpers.mjs';
+import { commitAll, fakeHome, fullInstall, git, has, makeRepo, read, runInstaller, seedVendored, write } from './helpers.mjs';
 
 const SKILL = '.claude/skills/implementation-record/SKILL.md';
 const INDEX = 'docs/implementation/README.md';
@@ -101,4 +101,68 @@ test('the hybrid skill routes to the record and carries the adopted rules', () =
   assert.match(step(5), /`implementation-record` skill/);
   assert.match(step(8), /docs\/implementation\/<slice>\.md/);
   assert.match(step(9), /`implementation-record`/);
+});
+
+test('the record skill draws a slice diagram through a subagent', () => {
+  // A diagram drawn in the main session would load Archify's 16 KB of instructions;
+  // the skill hands it to a subagent and keeps its own text short.
+  const skill = read(fullInstall(), SKILL);
+  assert.match(skill, /^### Draw the slice diagram$/m);
+  for (const phrase of [
+    'sonnet', 'Do not load the `archify` skill yourself',
+    'docs/implementation/diagrams/<slice>.<type>.json', 'docs/implementation/diagrams/<slice>.html',
+    '--quality showcase', 'invent nothing', 'At most 12 primary nodes', 'overview.html',
+    'under 40 lines', 'SHA-256', 'one line per node, listing its outgoing edges',
+    'node <dir>/bin/archify.mjs deliver', 'From the repo root', 'Update the overview: <yes|no>',
+    '[See the diagram](diagrams/<slice>.html)', 'link it from `docs/implementation/README.md`', 'keep their caveats',
+    '- Diagram: [<slice>](diagrams/<slice>.html)', 'not drawn (<reason>)',
+    'never blocks the slice', 'Render again only when the JSON changes',
+  ]) assert.ok(skill.includes(phrase), `skill lacks: ${phrase}`);
+  assert.match(skill, /^- Diagram: <link> \| not drawn \(<reason>\)$/m, 'slice header lacks the Diagram line');
+  const section = skill.split('### Draw the slice diagram')[1].split(/\n## /)[0];
+  assert.ok(Buffer.byteLength(section) <= 2000, `diagram section is ${Buffer.byteLength(section)} bytes`);
+});
+
+test('the workflow skill names the diagram at slice close and in the final review', () => {
+  const wf = read(fullInstall(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assert.match(wf, /9\. \*\*Verify\.\*\*.*diagram/);
+  assert.match(wf, /node-to-source list/);
+});
+
+test('the record index mentions the overview diagram without linking to a missing file', () => {
+  const index = read(fullInstall(), INDEX);
+  assert.ok(index.includes('`diagrams/overview.html`'), 'index lacks the overview diagram');
+  assert.doesNotMatch(index, /\]\(diagrams\/overview\.html\)/, 'a link would break the strict docs build');
+});
+
+// A fresh repo seeded with the cached third-party skills, so the run stays offline.
+function seededRepo() {
+  const repo = makeRepo();
+  seedVendored(repo);
+  return repo;
+}
+
+test('diagnostics report Archify as INFO when missing, never as a failure', () => {
+  const r = runInstaller(seededRepo(), ['--full', '--vcs', 'none'], fakeHome().env);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /\[INFO\] Archify not found; slice diagrams will be skipped/);
+});
+
+test('diagnostics find Archify in the home folder', () => {
+  const home = fakeHome();
+  write(home.dir, '.claude/skills/archify/bin/archify.mjs', '');
+  assert.match(runInstaller(seededRepo(), ['--full', '--vcs', 'none'], home.env).out, /\[ARCHIFY\] found at /);
+});
+
+test('diagnostics find Archify installed in the repo only', () => {
+  const repo = seededRepo();
+  write(repo, '.claude/skills/archify/bin/archify.mjs', '');
+  assert.match(runInstaller(repo, ['--full', '--vcs', 'none'], fakeHome().env).out, /\[ARCHIFY\] found at /);
+});
+
+test('a reconstructed record does not draw a diagram unless asked', () => {
+  // Drawing costs a subagent about six minutes; backfilling every old slice is not the default.
+  const skill = read(fullInstall(), SKILL);
+  const reconstruct = skill.split('## 3. Reconstruct a finished slice')[1].split(/\n## /)[0];
+  assert.ok(reconstruct.includes('`- Diagram: not drawn (reconstructed)` unless the user asks for one'));
 });

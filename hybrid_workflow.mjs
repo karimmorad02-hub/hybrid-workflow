@@ -972,6 +972,13 @@ if (!GLOBAL) {
   check('standards', () => exists('docs/standards/README.md') && exists('docs/standards/core.md'));
   if (!MINIMAL) check('learning loop (LESSONS, ADRs)', () => exists('docs/LESSONS.md') && isDir('docs/adr'));
   if (!MINIMAL) check('implementation records', () => isDir('docs/implementation'));
+  if (!MINIMAL) {
+    // Slice diagrams are optional: only the person drawing needs Archify, so a missing copy is information, not a failure.
+    const archify = [path.join('.claude', 'skills', 'archify'), path.join(os.homedir(), '.claude', 'skills', 'archify')]
+      .find((d) => exists(path.join(d, 'bin', 'archify.mjs')));
+    if (archify) ok('ARCHIFY', `found at ${archify}: slice diagrams enabled`);
+    else note('INFO', 'Archify not found; slice diagrams will be skipped (install: npx skills add https://github.com/tt-a1i/archify --skill archify)');
+  }
   if (PILOT) check('pilot kit', () => exists('docs/pilot/pilot-log.csv') && exists('tools/pilot-report.mjs'));
   check('hybrid plugins match mode', () => {
     const ep = (readJson('.claude/settings.json') || {}).enabledPlugins || {};
@@ -1089,8 +1096,8 @@ When unsure, ask the user which tier. Default to M.
    - \`security-reviewer\`: diff touches auth, secrets, network or file I/O, deserialization, subprocess, SQL, dependencies, or CI.
    - UI diff with the \`ui-ux-pro-max\` skill installed: check it against MASTER.md and the skill's pre-delivery checklist (\`references/pro-rules.md\`) as part of the review.
    Give every reviewer, per-task ones included, the recorded decisions that apply (a decision register, ADRs, the spec's decision list) as file paths, and tell it they are settled: do not re-open one unless the diff contradicts it. A reviewer that failed, timed out or returned partial work is recorded as not run, never as a reviewer with no findings; dispatch it again.
-   Fix blockers and majors. Note every non-obvious finding for step 10. The final branch review also checks \`docs/implementation/<slice>.md\` against the branch diff: every task has a section, and no section claims what the diff does not show.
-9. **Verify.** Run the \`implementation-record\` skill to write the slice summary and questions. Commit, then run the full gate \`node tools/quality-gate.mjs\`. This is the evidence for \`verification-before-completion\`. Then \`finishing-a-development-branch\`.
+   Fix blockers and majors. Note every non-obvious finding for step 10. The final branch review also checks \`docs/implementation/<slice>.md\` against the branch diff: every task has a section, and no section claims what the diff does not show. It also checks the diagram's node-to-source list against the record.
+9. **Verify.** Run the \`implementation-record\` skill to write the slice summary, questions and diagram. Commit, then run the full gate \`node tools/quality-gate.mjs\`. This is the evidence for \`verification-before-completion\`. Then \`finishing-a-development-branch\`.
 10. **Compound.** Run the \`compound-learnings\` skill. Required for L, recommended for M.
 
 Use \`/handoff\` when a session ends mid-plan outside a reset point.
@@ -1150,6 +1157,7 @@ Fill the top of the file, set the status to \`complete\`, and add or update the 
 
 - Spec: <link> · Plan: <link> · ADRs: <links> · Branch / PR: <name, number>
 - Status: in progress | complete (YYYY-MM-DD) | reconstructed (YYYY-MM-DD)
+- Diagram: <link> | not drawn (<reason>)
 
 ## Summary
 150 to 300 words, plain language, no task numbers: what the slice does, what it reads and writes, the key assumptions and decisions by ID, what was checked and the result, known limits.
@@ -1168,9 +1176,17 @@ The Summary and the answers are the part other people quote, so they must not re
 - Label each result by where it comes from: this slice's built output, a pull request's report, or exploratory work. Do not restate a reported result as one you verified.
 - Keep the Summary inside its length by pointing to the caveats section, not by dropping caveats.
 
+### Draw the slice diagram
+
+After the Summary, dispatch one \`sonnet\` subagent with this brief, filled in. Do not load the \`archify\` skill yourself. Answer "update the overview" from the branch diff: yes if the slice changed \`model.c4\`, a data store or a handoff between packages.
+
+> Use the \`archify\` skill at \`<dir>\` (\`.claude/skills/archify\`, else \`~/.claude/skills/archify\`). Draw what slice \`<slice>\` built, for readers who do not read code. Use only facts in \`docs/implementation/<slice>.md\` and \`docs/architecture/model.c4\`; invent nothing and keep their caveats. Type: \`dataflow\` for pipelines, \`workflow\` for processes, \`architecture\` for components. At most 12 primary nodes, plain-language labels, \`meta.quality_profile: "showcase"\`, no animation. From the repo root, write \`docs/implementation/diagrams/<slice>.<type>.json\`, then run \`node <dir>/bin/archify.mjs deliver <type> <json> docs/implementation/diagrams/<slice>.html --quality showcase --json\`. Update the overview: <yes|no>; if yes, do the same for \`diagrams/overview.<type>.json\` and \`overview.html\`. Reply in under 40 lines: each path, type, deliver exit code and SHA-256, the Archify version, then one line per node, listing its outgoing edges, each with its source section.
+
+Add \`- Diagram: [<slice>](diagrams/<slice>.html), drawn from <the sections the reply cites>, Archify <version>\` to the header and end the Summary with \`[See the diagram](diagrams/<slice>.html)\`. When the overview is first drawn, link it from \`docs/implementation/README.md\`. If Archify is missing or \`deliver\` still fails after two repair rounds, write \`- Diagram: not drawn (<reason>)\` with no link; a diagram never blocks the slice. Render again only when the JSON changes: each HTML file is about 800 KB.
+
 ## 3. Reconstruct a finished slice
 
-Use the same structure, filled from the spec, plan, ADRs, registers, \`docs/LESSONS.md\`, the merged PR and \`git log\`.
+Use the same structure, filled from the spec, plan, ADRs, registers, \`docs/LESSONS.md\`, the merged PR and \`git log\`. A reconstructed record writes \`- Diagram: not drawn (reconstructed)\` unless the user asks for one.
 
 - Status is \`reconstructed (date)\`; list the sources in the header.
 - Follow the plan's tasks. Where commits do not map to one task, group tasks under one heading with the commit range.
@@ -1193,7 +1209,7 @@ function TPL_IMPL_README() {
 
 What each slice of work actually built: one file per slice, one section per task, with the method, the decisions and deviations, the data used, how it was verified and what is left open. Each record starts with a plain-language summary and the questions it answers, for readers who were not part of the work.
 
-The \`implementation-record\` skill maintains these files. Specs say what was intended and ADRs say why a structure was chosen; the record says what exists.
+The \`implementation-record\` skill maintains these files. Specs say what was intended and ADRs say why a structure was chosen; the record says what exists. Each record links to its slice diagram, and once a slice has drawn it, \`diagrams/overview.html\` shows the whole system end to end.
 
 | Slice | Status | Dates | Record |
 |---|---|---|---|
@@ -2519,6 +2535,7 @@ Specs say what was intended and ADRs say why a structure was chosen. The impleme
 - One file per slice: \`docs/implementation/<slice>.md\`, indexed in \`docs/implementation/README.md\`.
 - After each task's review passes, the \`implementation-record\` skill appends a section: what was built, the method, decisions and deviations from the plan, data and sources, verification, open items. It is written from the diff and the review, not from the implementer's own report.
 - When the slice ends, the skill adds a plain-language summary and the questions the record answers, for readers who were not part of the work.
+- It also has a subagent draw one diagram of what the slice built, with [Archify](https://github.com/tt-a1i/archify), into \`docs/implementation/diagrams/\`, plus an end-to-end overview when the slice changed that flow. Each diagram is one HTML file that opens offline, can be emailed, and appears on the documentation site; only the person drawing needs Archify installed. Without it, the record says "not drawn" and the slice closes anyway.
 - A slice finished before records existed can be reconstructed from its spec, plan, ADRs and git history. Reconstructed records say so, and write "Not recorded" where no source shows a check was run.
 - The \`impl-record\` check warns when source files changed on a branch without a record change. For a small fix that needs none, put \`[docs-ok]\` in a commit message. The check cannot tell whether every task has a section; the final branch review does that.
 
