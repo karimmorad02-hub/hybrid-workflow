@@ -148,14 +148,27 @@ test('before a compaction it says what the summary must keep', () => {
   assert.throws(() => JSON.parse(r.out), 'PreCompact stdout is read as plain instructions, not JSON');
 });
 
+// Replace the repo's resume notes with `notes`: [slice, text, age in hours] each.
+function setResumeNotes(repo, notes) {
+  fs.rmSync(path.join(repo, '.superpowers', 'sdd'), { recursive: true, force: true });
+  for (const [slice, text, ageHours] of notes) {
+    const file = write(repo, `.superpowers/sdd/${slice}/resume.md`, text);
+    const when = new Date(Date.now() - ageHours * 3600_000);
+    fs.utimesSync(file, when, when);
+  }
+}
+
+const afterCompaction = (repo) => runHook(repo, { hook_event_name: 'SessionStart', source: 'compact' });
+
 test('after a compaction it restores the working state', () => {
   const repo = repoWithHook();
+  const branch = git(repo, 'branch', '--show-current');
   write(repo, '.claude/rules/lessons-data.md', '---\npaths:\n  - "packages/ingest/**"\n---\n\n- a lesson\n');
   write(repo, '.claude/rules/always.md', '# No paths: this one loads every session\n');
-  write(repo, '.superpowers/sdd/old-slice/resume.md', 'old\n');
-  write(repo, '.superpowers/sdd/new-slice/resume.md', 'new\n');
-  const old = new Date(Date.now() - 3600_000);
-  fs.utimesSync(path.join(repo, '.superpowers/sdd/old-slice/resume.md'), old, old);
+  setResumeNotes(repo, [
+    ['old-slice', `- Branch \`${branch}\`. Next: Task 2.\n`, 1],
+    ['new-slice', `- Branch \`${branch}\`. Next: Task 5.\n`, 0],
+  ]);
   write(repo, 'dirty.txt', 'uncommitted\n');
 
   const r = runHook(repo, { hook_event_name: 'SessionStart', source: 'compact' });
@@ -164,11 +177,81 @@ test('after a compaction it restores the working state', () => {
   assert.ok(r.out.includes(git(repo, 'rev-parse', '--short', 'HEAD')), 'the last commit is missing');
   assert.match(r.out, /uncommitted/);
   assert.match(r.out, /\.superpowers\/sdd\/new-slice\/resume\.md/);
-  assert.doesNotMatch(r.out, /old-slice/, 'only the newest resume note is named');
+  assert.doesNotMatch(r.out, /old-slice/, 'of the notes for this branch, only the newest is named');
   assert.match(r.out, /\.claude\/rules\/lessons-data\.md/);
   assert.doesNotMatch(r.out, /rules\/always\.md/, 'a rule without paths is restored by Claude Code itself');
   assert.match(r.out, /source of truth/);
   assert.ok(r.out.length < 4000, 'well under the 10,000 character cap on hook output');
+});
+
+// Two slices can share one checkout (one of them worked in a worktree, its note written here).
+test('it names the resume note of the current branch, not a newer note of another branch', () => {
+  const repo = repoWithHook();
+  const branch = git(repo, 'branch', '--show-current');
+  setResumeNotes(repo, [
+    ['this-slice', `- Branch \`${branch}\`. Nothing pushed. Next: Task 4.\n`, 24],
+    ['other-slice', '| Branch | `feat/other-work`. Not pushed |\n', 0],
+  ]);
+  const r = afterCompaction(repo);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /\.superpowers\/sdd\/this-slice\/resume\.md/);
+  assert.doesNotMatch(r.out, /other-slice/, 'the note of another branch was offered');
+});
+
+test('a branch whose name only starts or ends the same is another branch', () => {
+  const repo = repoWithHook();
+  const branch = git(repo, 'branch', '--show-current');
+  setResumeNotes(repo, [
+    ['this-slice', `Branch ${branch}.\n`, 24],
+    ['longer-name', `Branch \`${branch}-part-2\`, forked from \`${branch}/base\`.\n`, 1],
+    ['prefixed-name', `Branch \`pre-${branch}\`.\n`, 0],
+  ]);
+  const r = afterCompaction(repo);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /\.superpowers\/sdd\/this-slice\/resume\.md/);
+  assert.doesNotMatch(r.out, /longer-name|prefixed-name/);
+});
+
+test('when no resume note names the branch it lists them all, newest first, and says so', () => {
+  const repo = repoWithHook();
+  setResumeNotes(repo, [
+    ['slice-b', 'Branch `feat/b`.\n', 2],
+    ['slice-a', 'no branch stated\n', 0],
+    ['slice-c', 'Branch `feat/c`.\n', 5],
+  ]);
+  const r = afterCompaction(repo);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /No resume note names/);
+  const at = (slice) => r.out.indexOf(`.superpowers/sdd/${slice}/resume.md`);
+  assert.ok(at('slice-a') > -1 && at('slice-b') > -1 && at('slice-c') > -1, `a note is missing:\n${r.out}`);
+  assert.ok(at('slice-a') < at('slice-b') && at('slice-b') < at('slice-c'), `not newest first:\n${r.out}`);
+});
+
+test('on a detached HEAD no note is taken as the one for the branch', () => {
+  const repo = repoWithHook();
+  const branch = git(repo, 'branch', '--show-current');
+  setResumeNotes(repo, [
+    ['slice-a', `Branch \`${branch}\`.\n`, 0],
+    ['slice-b', 'Branch `feat/b`.\n', 2],
+  ]);
+  git(repo, 'checkout', '--detach', '--quiet');
+  try {
+    const r = afterCompaction(repo);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /No resume note names/);
+    assert.match(r.out, /slice-a/);
+    assert.match(r.out, /slice-b/);
+  } finally {
+    git(repo, 'checkout', '--quiet', branch);
+  }
+});
+
+test('with no resume notes it names none', () => {
+  const repo = repoWithHook();
+  setResumeNotes(repo, []);
+  const r = afterCompaction(repo);
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.out, /resume note/i);
 });
 
 test('an ordinary session start says nothing', () => {
