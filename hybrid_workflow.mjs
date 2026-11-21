@@ -1082,7 +1082,7 @@ description: Use at the start of any non-trivial coding task in this repo. Picks
 
 Superpowers is the spine. This skill only adds what Superpowers does not cover. Never restate or repeat a Superpowers step.
 
-**Check the project loaded.** Before anything else, confirm that \`.claude/hooks/dispatch-guard.mjs\` exists relative to the working directory. If it does not, this session did not start in the repo folder (a subfolder counts), so the project's hooks and agents are not loaded: there is no reset reminder, no dispatch rules, and reviewers would go out as \`general-purpose\`. A measured session ran that way from the home folder. Tell the user and ask them to restart Claude Code in the repo folder; do not carry on without them.
+**Check the project loaded.** Before anything else, confirm that \`.claude/hooks/dispatch-guard.mjs\` exists relative to the working directory. If it does not, this session did not start in the repo folder, so the project's hooks are not loaded, and from outside the repo its agents are not either (a subfolder loses the hooks but keeps the agents): there is no reset reminder and no dispatch rules, and from outside the repo reviewers would go out as \`general-purpose\`. A measured session ran that way from the home folder. Tell the user and ask them to restart Claude Code in the repo folder; do not carry on without them.
 
 ## 1. Pick the tier
 

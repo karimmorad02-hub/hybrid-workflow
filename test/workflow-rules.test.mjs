@@ -135,7 +135,8 @@ test('the user guide says what an untrusted workspace does and does not apply', 
 // not load the project's hooks (an opus dispatch with no marker was not denied).
 test('the skill and the guide say that a subfolder launch also leaves the project unloaded', () => {
   const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
-  assert.ok(skill.includes('a subfolder counts'), 'skill lacks: a subfolder counts');
+  assert.ok(skill.includes('a subfolder loses the hooks but keeps the agents'), 'skill lacks the subfolder case');
   const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
   assert.ok(guide.includes('a subfolder of the repo'), 'guide lacks: a subfolder of the repo');
+  assert.ok(guide.includes('its agents still loaded there'), 'guide lacks: its agents still loaded there');
 });
