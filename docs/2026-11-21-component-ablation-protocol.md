@@ -53,8 +53,36 @@ For every finding any review stage raises, log one row in `docs/pilot/findings.c
 - `component`: which stage raised it (plan-checker, task-reviewer, ml-reviewer, security-reviewer, final-review, gate, user, post-merge).
 - `would_later_stage_catch`: `yes` if a later stage independently raised the same issue (cite where), `no`, or `unknown`. Never guess: use `unknown`.
 - Fill it retroactively from `.superpowers/sdd/*/` review reports and `docs/implementation/` records, then keep filling it going forward.
+- Tools: `docs/2026-11-21-findings-extraction-brief.md` is the brief for a read-only agent per slice, and `scripts/findings-summary.mjs` validates the CSVs and totals them per stage (`--tasks <n>` gives serious sole catches per 10 tasks). Extracted findings are checked by sampling: every quote must appear at its stated source line, and the serious rows are read by a person.
+- Severity is the reviewer's own word (Critical, Important, Minor). "spec ❌" marks spec non-compliance, not severity; treating it as a blocker inflated the first extraction.
 
 Output per component: findings, blocker and major count, share that no later stage caught, share fixed. Rows marked `unknown` are reported separately, not folded into either side.
+
+### First Phase B result (2026-11-21)
+
+One repository (`aic-forecast-product`), three slices, 47 reviewed tasks (19, 13 and 15), 460 findings extracted from the ledgers by read-only agents. All 460 quotes appear verbatim at their stated source lines. Severity is the reviewer's own word, after correcting the first extraction, which had treated "spec ❌" as a blocker (6 rows moved to major).
+
+| Stage | Findings | Serious (blocker or major) that no other stage raised | Per 10 tasks |
+|---|---|---|---|
+| task-reviewer | 313 | 34 | 7.2 (slices: 11.6, 5.4, 3.3) |
+| final-review | 17 | 5 | 1.1 |
+| re-review | 30 | 2 | 0.4 |
+| ml-reviewer, security-reviewer | 30 | 6 | 0.6 each |
+| preflight | 13 | none rated | not rated |
+| gate-or-tests | 18 | 0 | 0 |
+
+Reading the result against the decision rules:
+
+- **task-reviewer meets the keep rule** (at least 1 per 10 tasks) in every slice, so it needs no Phase C study. A human read of 14 of its 34 serious rows found 11 real code or behaviour defects, 2 documentation errors and 1 plan-mandated test warning.
+- **The others are not settled.** Their counts are small (a handful of rows), and they cost under 5% of tokens, so the protocol keeps them without study.
+- **The pre-flight scan in these ledgers was the controller's own, before the plan-checker agent existed,** and carries no severity words. It says nothing about the plan-checker.
+
+What this does not show:
+
+- "Sole catch" means no other stage raised the same finding. It is not a counterfactual: a defect another stage would have found later still counts as a sole catch if that stage did not write it down.
+- Severity is the reviewer's judgment, and 38 rows have none.
+- The model-study extraction marked `also_raised_by` as `none` on all 104 rows after saying it had not read the other sources, so that column is unverified for that slice. Its ledger also ends before any final review, so there was little to cross-check against. The other two extractions searched and recorded the repeats they found.
+- One repository and one author's reviewers. Results from other projects may differ.
 
 ## Phase C: arm-based runs on frozen tasks
 
