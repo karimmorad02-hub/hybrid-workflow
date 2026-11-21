@@ -93,7 +93,7 @@ test('the agent bodies carry the rules that keep a long run cheap and recoverabl
 test('the limits come from the gate config, and a re-run applies a changed value', () => {
   const repo = fullInstall();
   const cfg = readConfig(repo);
-  assert.deepEqual(cfg.agents.implementer, { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000, cacheTtl: '1h' });
+  assert.deepEqual(cfg.agents.implementer, { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000, cacheTtl: '5m' });
   assert.deepEqual(cfg.agents.reviewer, { model: 'sonnet', effort: 'xhigh', maxTurns: 60, autoCompactWindow: 200000, cacheTtl: '5m' });
   assert.deepEqual(cfg.agents.planChecker, { model: 'sonnet', effort: 'high', maxTurns: 60, autoCompactWindow: 200000, cacheTtl: '5m' });
 
@@ -191,23 +191,28 @@ test('the diagnostics report the task agents', () => {
 // A subagent's prompt cache lives five minutes unless its file asks for an hour. An
 // implementer that waits on a long test run or a review round pays for its whole context
 // again when the cache has expired; a short-lived agent does not need the dearer hour.
-test('the implementer asks for a one-hour prompt cache; the short-lived agents keep the default', () => {
+test('by default no task agent asks for a one-hour prompt cache', () => {
+  // Measured on one repository's implementers: the 1h write premium on every written token
+  // (about $49) outweighed the re-writes it avoided after 50 long pauses (about $24).
   const repo = fullInstall();
-  assert.deepEqual(frontmatter(read(repo, IMPLEMENTER)).experimental, { cacheTtl: '1h' });
-  assert.ok(!('experimental' in frontmatter(read(repo, REVIEWER))));
-  assert.ok(!('experimental' in frontmatter(read(repo, CHECKER))));
+  for (const file of [IMPLEMENTER, REVIEWER, CHECKER]) assert.ok(!('experimental' in frontmatter(read(repo, file))), `${file} asks for a 1h cache`);
 });
 
-test('cacheTtl comes from the gate config: a re-run applies it, 5m writes no block, a bad value stops the run', () => {
+test('cacheTtl comes from the gate config: 1h writes the block, 5m writes none, a bad value stops the run', () => {
   const repo = fullInstall();
   const cfg = readConfig(repo);
-  cfg.agents.implementer.cacheTtl = '5m';
-  cfg.agents.reviewer.cacheTtl = '1h';
+  cfg.agents.implementer.cacheTtl = '1h';
+  cfg.agents.reviewer.cacheTtl = '5m';
   writeConfig(repo, cfg);
   const r = runInstaller(repo, ['--vcs', 'github']);
   assert.equal(r.code, 0, r.out);
-  assert.ok(!('experimental' in frontmatter(read(repo, IMPLEMENTER))));
-  assert.deepEqual(frontmatter(read(repo, REVIEWER)).experimental, { cacheTtl: '1h' });
+  assert.deepEqual(frontmatter(read(repo, IMPLEMENTER)).experimental, { cacheTtl: '1h' });
+  assert.ok(!('experimental' in frontmatter(read(repo, REVIEWER))));
+
+  cfg.agents.implementer.cacheTtl = '5m';
+  writeConfig(repo, cfg);
+  assert.equal(runInstaller(repo, ['--vcs', 'github']).code, 0);
+  assert.ok(!('experimental' in frontmatter(read(repo, IMPLEMENTER))), 'back to 5m removes the block');
 
   const before = read(repo, REVIEWER);
   cfg.agents.reviewer.cacheTtl = 'forever';
@@ -218,18 +223,16 @@ test('cacheTtl comes from the gate config: a re-run applies it, 5m writes no blo
   assert.equal(read(repo, REVIEWER), before);
 });
 
-test('a config from before cacheTtl existed still gets the default for each agent', () => {
+test('a config from before cacheTtl existed gets the 5m default, so no agent asks for a 1h cache', () => {
   const repo = fullInstall();
   const cfg = readConfig(repo);
   for (const role of ['implementer', 'reviewer', 'planChecker']) delete cfg.agents[role].cacheTtl;
   writeConfig(repo, cfg);
   const r = runInstaller(repo, ['--vcs', 'github']);
   assert.equal(r.code, 0, r.out);
-  assert.deepEqual(frontmatter(read(repo, IMPLEMENTER)).experimental, { cacheTtl: '1h' });
+  assert.ok(!('experimental' in frontmatter(read(repo, IMPLEMENTER))));
 });
 
-// Every subagent starts with the whole CLAUDE.md hierarchy and the standards it imports.
-// These three read what they need from named files, so that load is cost with no use.
 test('agents that read their own inputs start without CLAUDE.md; the others keep it', () => {
   const repo = fullInstall();
   for (const file of [CHECKER, '.claude/agents/security-reviewer.md', '.claude/agents/ml-correctness-reviewer.md']) {
