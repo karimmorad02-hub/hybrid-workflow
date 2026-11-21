@@ -1,0 +1,11 @@
+{
+  "_source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "_date": "2026-11-21",
+  "_note": "USD per million tokens, standard (non-batch) list prices, read from the source page on the date above. Haiku 5.5 has a second, dearer tier for prompts over 100,000 tokens; this file uses the lower tier, so Haiku cost is understated for long prompts. Cache hits on Opus 5.5 and Sonnet 5.5 are 0.05x base input, on Fable 5.2 0.025x. Prices change: re-read the page before relying on this file.",
+  "models": {
+    "opus":   { "input": 4,    "cache_write_5m": 5,     "cache_write_1h": 8,    "cache_read": 0.2,  "output": 20 },
+    "sonnet": { "input": 2,    "cache_write_5m": 2.5,   "cache_write_1h": 4,    "cache_read": 0.1,  "output": 10 },
+    "haiku":  { "input": 0.1,  "cache_write_5m": 0.125, "cache_write_1h": 0.2,  "cache_read": 0.01, "output": 0.5 },
+    "fable":  { "input": 8,    "cache_write_5m": 10,    "cache_write_1h": 16,   "cache_read": 0.2,  "output": 40 }
+  }
+}

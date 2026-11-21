@@ -14,8 +14,10 @@ node /path/to/hybrid-workflow/hybrid_workflow.mjs --local    # once per reposito
 `scripts/transcript-cost.mjs` is read-only and is not installed into other repositories. It totals the tokens of Claude Code sessions by main thread and by subagent type (add `--by-model` to split by model), from the transcripts Claude Code already writes. It is Phase A of `docs/2026-11-21-component-ablation-protocol.md`.
 
 ```bash
-node scripts/transcript-cost.mjs --dir ~/.claude/projects/<project folder> --by-model
+node scripts/transcript-cost.mjs --dir ~/.claude/projects/<project folder> --by-model --cost
 ```
+
+`--cost` adds an estimated cost at list prices from `scripts/model-prices.json`, which names its source page and the date it was read. Prices change: re-read the page before relying on the file.
 
 ## Changing the installer
 

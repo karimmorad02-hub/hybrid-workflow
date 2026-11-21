@@ -44,6 +44,25 @@ Each subagent already writes its own transcript with per-request token usage, mo
 
 Rule: a component is only a candidate for Phase C if it takes at least 5% of a slice's tokens or wall time. Smaller ones are kept without further study. This threshold is a proposal.
 
+### First Phase A result (2026-11-21)
+
+`aic-forecast-product`, 17 sessions, Nov 17 to 21, priced with `--cost --by-model` at list prices (`scripts/model-prices.json`, read from the pricing page on 2026-11-21). In that data Opus 5.5 costs exactly twice Sonnet 5.5 in every price category. A subscription is not billed this way, so the dollars are a relative measure.
+
+| Group | Est. cost | Share |
+|---|---|---|
+| Whole set | about $397 | 100% |
+| Opus (all roles) | about $326 | 82% |
+| `task-implementer` on opus (20 of 48 agents) | about $156 | 39% |
+| Main thread on opus | about $116 | 29% |
+| `task-implementer` on sonnet (28 agents) | about $46 | 12% |
+| `task-reviewer` on opus (17 of 63 agents) | about $32 | 8% |
+| `plan-checker`, ML and security reviewers | about $8 | 2% |
+
+- **Model choice is the largest cost lever, larger than any review stage.** If the 20 opus implementers had run on sonnet at the same token counts, the estimate drops by about $78 (20%). The same-token-count assumption is unproven: sonnet may take more turns, and the tasks differ.
+- **The written rule did not decide which tasks ran on opus.** The plan says which tasks are hard (numerics, units, periods, solver logic). Across the three ledgers, opus dispatches were justified in the ledger as leak-critical work in one slice, as multi-file integration in another (not the rule's definition, and that plan had no hard markers), and with no reason at all for 9 of 9 in the third.
+- **The `dispatch-guard` requires a `[hard]` marker but does not check it against the plan.** The marker is applied by the same controller that chose opus, so it forces a stated reason, not a correct one.
+- **One session ran with the wrong working directory,** so project hooks and agents were not loaded and reviewers were dispatched as general-purpose (the ledger says so). A hook cannot warn about being absent.
+
 ## Phase B: marginal catch from existing and ongoing work
 
 For every finding any review stage raises, log one row in `docs/pilot/findings.csv`:
