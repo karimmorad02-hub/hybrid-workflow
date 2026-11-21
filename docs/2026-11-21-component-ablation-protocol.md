@@ -38,7 +38,7 @@ Cost sources are measured in Phase A; none is assumed here. "Off switch" says ho
 
 Each subagent already writes its own transcript with per-request token usage, model and agent id, under `~/.claude/projects/<project>/<session>/subagents/`. A headless run also reports `total_cost_usd`, `duration_ms`, `num_turns` and `subagent_stats`.
 
-1. Write a read-only script (`tools/transcript-cost.mjs`) that, for the sessions of a slice, totals input, cache and output tokens by subagent type (`task-implementer`, `task-reviewer`, `plan-checker`, the specialist reviewers, the diagram agent) and by main thread. Report tokens and share of the slice's total.
+1. Run the read-only script `scripts/transcript-cost.mjs` (built; `--by-model` splits each group by the model that answered) that, for the sessions of a slice, totals input, cache and output tokens by subagent type (`task-implementer`, `task-reviewer`, `plan-checker`, the specialist reviewers, the diagram agent) and by main thread. Report tokens and share of the slice's total.
 2. Run it over the last 5 to 10 completed slices in the repos that use the workflow.
 3. Output: one table, component by cost share. The guide's earlier measurement (26 sessions, subagents 69% of input tokens) is the baseline to compare against.
 
@@ -98,7 +98,7 @@ Report ranges and every run, not only means. No p-values: the samples are too sm
 
 ## Build list (not started)
 
-1. `tools/transcript-cost.mjs`: read-only cost attribution (Phase A).
+1. `scripts/transcript-cost.mjs`: read-only cost attribution (Phase A). Done.
 2. `workflow.ablate` in the gate config: a list of step names the `hybrid-workflow` skill must skip, so an arm needs no edits to the skill.
 3. `findings.csv` template and a `pilot-report.mjs` section for it (Phase B).
 4. An `ablate` column in `pilot-log.csv` and a per-component section in the report.

@@ -9,6 +9,14 @@ node /path/to/hybrid-workflow/hybrid_workflow.mjs --global   # once per machine:
 node /path/to/hybrid-workflow/hybrid_workflow.mjs --local    # once per repository (the default)
 ```
 
+## Measuring what a session spent
+
+`scripts/transcript-cost.mjs` is read-only and is not installed into other repositories. It totals the tokens of Claude Code sessions by main thread and by subagent type (add `--by-model` to split by model), from the transcripts Claude Code already writes. It is Phase A of `docs/2026-11-21-component-ablation-protocol.md`.
+
+```bash
+node scripts/transcript-cost.mjs --dir ~/.claude/projects/<project folder> --by-model
+```
+
 ## Changing the installer
 
 The installer is one self-contained file with embedded templates, so it can be copied anywhere and run with Node alone. Keep it that way.
