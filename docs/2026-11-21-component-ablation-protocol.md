@@ -1,0 +1,114 @@
+# Component ablation protocol
+
+Date: 2026-11-21. Status: draft for the owner's decision. Nothing here is built yet.
+
+## Question
+
+The existing pilot (`docs/pilot/README.md` in an installed repo) compares the whole full workflow with the minimal one. It cannot say which part of the full workflow earns its cost. This protocol measures one component at a time: what it costs, and what it catches that nothing later would have caught.
+
+The method follows Anthropic's own harness work, which removed components one at a time and kept only those that still mattered ([Harness design for long-running application development](https://www.anthropic.com/engineering/harness-design-long-running-apps)): every component encodes an assumption about what the model cannot do, and that assumption can go stale as models change.
+
+## What the sample size allows
+
+Six real tasks give a direction, not proof (the pilot's own caveat). Two further facts make a naive "run each component off and on" study weak:
+
+- The same agentic task can vary up to 30 times in tokens between runs ([How Do AI Agents Spend Your Money?](https://arxiv.org/abs/2604.22750)). One run per arm tells little. Use at least 3 repeats per arm and report the range.
+- Reviewers overlap only partly: in one study two reviewers caught 41.2% of the same planted errors ([2610.01471](https://arxiv.org/abs/2610.01471)). So a component's value is its marginal catch, what it finds that the later stages do not, not its raw finding count.
+
+The protocol therefore starts with measurements that need no new tasks, and runs arms only for the components that justify it.
+
+## Components
+
+Cost sources are measured in Phase A; none is assumed here. "Off switch" says how a component is disabled for an arm. Today no switch exists for most of them (see Build list).
+
+| Component | What it is supposed to prevent | Off switch | Ablate by |
+|---|---|---|---|
+| plan-checker | A plan that cites code which does not exist | skip the dispatch | Phase B, then C |
+| Per-task reviewer | Spec drift and quality defects reaching the branch | skip the dispatch | Phase B, then C |
+| Specialist reviewers (ML, security) | Leakage, unit and security errors tests miss | skip the dispatch | Phase B |
+| code-simplifier pass | Unreadable code after execution | skip the step | Phase B, then C |
+| Implementation record and slice diagram | A slice nobody else can understand | skip the step | Phase A cost only; value is not measurable by defects |
+| architecture-sync | A model that drifts from the code | skip the step | Phase A cost only |
+| compound-learnings and `LESSONS.md` | Repeating a past mistake | empty `LESSONS.md` for the arm | Live pilot only (it changes later tasks) |
+| implementer-gate hook | A lint or format failure costing a review round | `implementerGate.enabled: false` (exists) | Phase C |
+| dispatch-guard, `cacheTtl`, `omitClaudeMd` | Cost only | config (exists) | Phase C, cost only |
+| Brainstorm, spec approval | Building the wrong thing | cannot be run headless | Not ablated: audit past slices instead (Phase B) |
+
+## Phase A: cost attribution from existing sessions (no new work)
+
+Each subagent already writes its own transcript with per-request token usage, model and agent id, under `~/.claude/projects/<project>/<session>/subagents/`. A headless run also reports `total_cost_usd`, `duration_ms`, `num_turns` and `subagent_stats`.
+
+1. Run the read-only script `scripts/transcript-cost.mjs` (built; `--by-model` splits each group by the model that answered) that, for the sessions of a slice, totals input, cache and output tokens by subagent type (`task-implementer`, `task-reviewer`, `plan-checker`, the specialist reviewers, the diagram agent) and by main thread. Report tokens and share of the slice's total.
+2. Run it over the last 5 to 10 completed slices in the repos that use the workflow.
+3. Output: one table, component by cost share. The guide's earlier measurement (26 sessions, subagents 69% of input tokens) is the baseline to compare against.
+
+Rule: a component is only a candidate for Phase C if it takes at least 5% of a slice's tokens or wall time. Smaller ones are kept without further study. This threshold is a proposal.
+
+## Phase B: marginal catch from existing and ongoing work
+
+For every finding any review stage raises, log one row in `docs/pilot/findings.csv`:
+
+`slice, task, component, severity, finding, first_caught_by, would_later_stage_catch, fixed`
+
+- `component`: which stage raised it (plan-checker, task-reviewer, ml-reviewer, security-reviewer, final-review, gate, user, post-merge).
+- `would_later_stage_catch`: `yes` if a later stage independently raised the same issue (cite where), `no`, or `unknown`. Never guess: use `unknown`.
+- Fill it retroactively from `.superpowers/sdd/*/` review reports and `docs/implementation/` records, then keep filling it going forward.
+
+Output per component: findings, blocker and major count, share that no later stage caught, share fixed. Rows marked `unknown` are reported separately, not folded into either side.
+
+## Phase C: arm-based runs on frozen tasks
+
+Only for components that pass the Phase A threshold and whose Phase B catch rate is low or unclear.
+
+1. **Task set.** Pick 4 completed tasks of tier S or M with a known start commit, a passing end state, and a test that fails at the start commit. Where a task had a post-merge defect, prefer it. Record the repo, commit and test command for each.
+2. **Arms.** One baseline arm (current full workflow) and one arm per component with only that component off. Everything else identical: Claude Code version, model, effort, installer version (freeze at a tag), starting commit.
+3. **Runs.** Headless (`claude -p --output-format json --max-turns <n> --max-budget-usd <n>`), at least 3 repeats per task per arm. Alternate arm order between repeats. Start each run from a clean checkout of the start commit with an empty `LESSONS.md`. Headless cannot exercise human approval, so the spec is given as part of the prompt; this tests execution and review only.
+4. **Record per run:** `total_cost_usd`, `duration_ms`, `num_turns`, test pass or fail, quick and full gate result, review findings raised and fixed, and whether a defect seeded or known from the task's history survived to the end.
+5. **Scoring is mechanical.** Pass or fail comes from the task's test and the gate, not from a person's impression. People over-estimate their own speedup ([METR, 2025](https://arxiv.org/abs/2507.09089)), so wall time is always the measured value.
+
+Run count per component: 4 tasks × 3 repeats × 2 arms = 24 runs. Cost of a run is unknown until Phase A and a pilot run measure it; set the budget from those, not before.
+
+## Live pilot extension (human-gated parts only)
+
+For compound-learnings, brainstorm and spec approval, use real tasks and the existing pilot kit. Add `ablate` as a pilot-log column (`none` or a component name), pair similar tasks, alternate order, and keep rows open two weeks for post-merge defects. Only about 6 tasks are realistic, so treat the result as a direction.
+
+## Decision rules
+
+Fixed before any data is collected. All thresholds are proposals for the owner to change.
+
+| Evidence | Decision |
+|---|---|
+| Component under 5% of tokens and time | Keep, no study |
+| Raised a blocker or major finding that no later stage would have caught, at least once per 10 tasks | Keep |
+| Over 15 tasks with zero such findings and cost share of 5% or more | Make it optional (tier L only), then re-test |
+| Phase C: arm without it matches baseline on tests, gate and surviving defects across all repeats, and is cheaper | Remove or make optional |
+| Phase C: arm without it is worse on any mechanical check in at least 2 of 3 repeats of a task | Keep |
+| Results disagree between repeats | Needs more data; do not decide |
+
+Report ranges and every run, not only means. No p-values: the samples are too small.
+
+## Confounds and controls
+
+- **Harness changes mid-study.** Freeze the installer at a tag; record `claude --version` and the model for every run.
+- **Learning loop contamination.** `compound-learnings` writes `LESSONS.md`, which changes later tasks. Reset it per run in Phase C.
+- **Prompt cache.** A warm cache lowers cost for later runs. Alternate arms and note cache state; compare cost with cache reads separated.
+- **Task difficulty.** Same tasks across arms, so difficulty cancels in the comparison.
+- **Model change.** A new model can change every result. Re-run the baseline arm after a model switch before trusting old numbers.
+- **Seeded and known defects are few.** A component that catches nothing in 4 tasks may simply have had nothing to catch. That is why Phase B (over many tasks) comes first.
+
+## Build list (not started)
+
+1. `scripts/transcript-cost.mjs`: read-only cost attribution (Phase A). Done.
+2. `workflow.ablate` in the gate config: a list of step names the `hybrid-workflow` skill must skip, so an arm needs no edits to the skill.
+3. `findings.csv` template and a `pilot-report.mjs` section for it (Phase B).
+4. An `ablate` column in `pilot-log.csv` and a per-component section in the report.
+5. A runner script for Phase C that sets up the clean checkout, runs the arms headless and writes one CSV.
+
+Each is a separate change, tests first, with the installer's existing test style.
+
+## Open decisions for the owner
+
+1. Which repos and which 4 tasks for Phase C (needs completed tasks with a failing-then-passing test).
+2. Whether the proposed thresholds (5% cost share, one catch per 10 tasks, 15 tasks of zero catch) are the ones you would act on.
+3. A budget ceiling per run and in total, after Phase A gives real numbers.
+4. Whether headless-only ablation is acceptable for the execution and review components, with the human-gated steps handled by the live pilot.
