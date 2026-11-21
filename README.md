@@ -19,6 +19,15 @@ node scripts/transcript-cost.mjs --dir ~/.claude/projects/<project folder> --by-
 
 `--cost` adds an estimated cost at list prices from `scripts/model-prices.json`, which names its source page and the date it was read. Prices change: re-read the page before relying on the file.
 
+## Checking the hooks in real sessions
+
+`npm test` drives each hook with synthetic input. `npm run live` (`scripts/live-smoke.mjs`) runs the installed hooks and agents in real `claude -p` sessions inside a throwaway repo, so it checks what the unit tests cannot: that Claude Code calls the hooks with the fields they read, that a denial reaches the model, that agent settings are honoured, and how a subfolder launch behaves. It needs the `claude` CLI signed in, and each run costs API money (nine short sessions; `--max-cost <usd>` stops it). Verdicts come from ground truth where there is some: whether a subagent transcript exists, what the subagent itself answered, its cache-write tokens. The prose rules in the skill and agents are not covered; they need a full subagent-driven slice.
+
+```bash
+npm run live -- --list            # the checks, without running anything
+npm run live -- --only sonnet-allowed,explore-haiku-allowed
+```
+
 ## Changing the installer
 
 The installer is one self-contained file with embedded templates, so it can be copied anywhere and run with Node alone. Keep it that way.
