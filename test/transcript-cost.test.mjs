@@ -172,3 +172,87 @@ test('--by-model splits each group by the model that answered, and the totals do
   assert.equal(split.total.output, plain.total.output);
   assert.equal(split.total.agents, plain.total.agents);
 });
+
+// --cost prices each API response at the model that answered it, from a prices file in USD per
+// million tokens. The default file ships with the script; --prices names another.
+const PRICES = {
+  _source: 'test', _date: '2026-01-01',
+  models: {
+    opus: { input: 4, cache_write_5m: 5, cache_write_1h: 8, cache_read: 0.2, output: 20 },
+    sonnet: { input: 2, cache_write_5m: 2.5, cache_write_1h: 4, cache_read: 0.1, output: 10 },
+  },
+};
+function pricedFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hw-cost-'));
+  made.push(dir);
+  fs.mkdirSync(path.join(dir, 's1', 'subagents'), { recursive: true });
+  const withModel = (id, u, model) => JSON.stringify({ type: 'assistant', timestamp: '2026-11-20T10:00:00Z', message: { id, model, usage: u } });
+  // opus: 1M input, 1M 5m-write + 1M 1h-write, 10M read, 0.5M output  ->  4 + 5 + 8 + 2 + 10 = 29
+  fs.writeFileSync(path.join(dir, 's1.jsonl'), lines(
+    withModel('a', usage(1e6, 2e6, 10e6, 0.5e6, 1e6), 'claude-opus-5-5'),
+    // sonnet: 1M input, 10M read, 1M output  ->  2 + 1 + 10 = 13
+    withModel('b', usage(1e6, 0, 10e6, 1e6), 'claude-sonnet-5-5'),
+    // a model with no price: counted, flagged, priced at 0
+    withModel('c', usage(1e6, 0, 0, 0), 'claude-mystery-1'),
+    withModel('z', usage(0, 0, 0, 0), '<synthetic>'),
+  ));
+  const prices = path.join(dir, 'prices.json');
+  fs.writeFileSync(prices, JSON.stringify(PRICES));
+  return { dir, prices };
+}
+
+test('--cost prices each response at the model that answered it, with the 5m and 1h cache writes apart', () => {
+  const { dir, prices } = pricedFixture();
+  const rep = json(dir, ['--cost', '--prices', prices, '--by-model']);
+  assert.equal(group(rep, 'main [claude-opus-5-5]').cost_usd, 29);
+  assert.equal(group(rep, 'main [claude-sonnet-5-5]').cost_usd, 13);
+  assert.equal(rep.total.cost_usd, 42);
+  assert.deepEqual(rep.unpriced_models, ['claude-mystery-1']);
+});
+
+test('without --by-model a group that mixes models is priced response by response', () => {
+  const { dir, prices } = pricedFixture();
+  const rep = json(dir, ['--cost', '--prices', prices]);
+  assert.equal(group(rep, 'main').cost_usd, 42);
+  assert.equal(group(rep, 'main').cost_share, 100);
+});
+
+test('a synthetic model is not reported as unpriced', () => {
+  const { dir, prices } = pricedFixture();
+  assert.ok(!json(dir, ['--cost', '--prices', prices]).unpriced_models.includes('<synthetic>'));
+});
+
+test('without --cost there are no cost fields', () => {
+  const { dir } = pricedFixture();
+  const rep = json(dir);
+  assert.ok(!('cost_usd' in rep.total));
+  assert.ok(!('unpriced_models' in rep));
+});
+
+test('the text report shows the cost column and says the prices are list prices with their date', () => {
+  const { dir, prices } = pricedFixture();
+  const r = run(['--dir', dir, '--cost', '--prices', prices]);
+  assert.equal(r.code, 0, r.err);
+  for (const s of ['est $', 'cost share', 'list price', '2026-01-01', 'claude-mystery-1']) assert.ok(r.out.includes(s), `lacks ${s}:\n${r.out}`);
+});
+
+test('the shipped prices file names its source and date and covers all four families', () => {
+  const p = JSON.parse(fs.readFileSync(path.join(HW, 'scripts', 'model-prices.json'), 'utf8'));
+  assert.match(p._source, /^https:\/\/platform\.claude\.com\//);
+  assert.match(p._date, /^\d{4}-\d{2}-\d{2}$/);
+  for (const fam of ['opus', 'sonnet', 'haiku', 'fable']) {
+    for (const k of ['input', 'cache_write_5m', 'cache_write_1h', 'cache_read', 'output']) assert.equal(typeof p.models[fam][k], 'number', `${fam}.${k}`);
+  }
+});
+
+test('a missing or malformed prices file is an error that says so', () => {
+  const { dir } = pricedFixture();
+  const none = run(['--dir', dir, '--cost', '--prices', path.join(dir, 'nope.json')]);
+  assert.notEqual(none.code, 0);
+  assert.match(none.err, /prices/i);
+  const bad = path.join(dir, 'bad.json');
+  fs.writeFileSync(bad, '{"models":{"opus":{"input":"x"}}}');
+  const r = run(['--dir', dir, '--cost', '--prices', bad]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /opus/);
+});
