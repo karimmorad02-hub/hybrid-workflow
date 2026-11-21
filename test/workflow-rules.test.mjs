@@ -82,3 +82,33 @@ test('the user guide describes the agents, the hook and the measured reasons', (
     '`contextGuard.resetAtTokens`', 'maxTurns', 'autoCompactWindow', 'updated Nov 21, 2026',
   ], 'guide');
 });
+
+// Telling the agent which tests cover a task lowered regressions, while a TDD ritual alone
+// raised them; and agents have been seen to edit a test until it passes. So the plan names
+// the commands, and the reviewer is handed every pre-existing test the task changed.
+test('the skill has the plan name each task\'s test commands, and the plan check verify them', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '**Test commands.**', 'exact command', 'the tests that cover it', 'the implementer runs them while iterating',
+    'plan-checker', 'commands exist',
+  ], 'skill');
+});
+
+test('the skill hands the reviewer every pre-existing test file the task changed', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '**Changed tests.**', 'existed before the task', 'review package', 'a weakened or deleted assertion',
+  ], 'skill');
+});
+
+test('the implementer and the reviewer agents carry the same rules', () => {
+  const repo = installed();
+  const impl = read(repo, '.claude/agents/task-implementer.md');
+  for (const phrase of ['commands the brief names', 'Do not edit a test that existed before the task to make it pass']) {
+    assert.ok(impl.includes(phrase), `implementer lacks: ${phrase}`);
+  }
+  const rev = read(repo, '.claude/agents/task-reviewer.md');
+  for (const phrase of ['--diff-filter=M', 'weakened', 'deleted']) {
+    assert.ok(rev.includes(phrase), `reviewer lacks: ${phrase}`);
+  }
+});
