@@ -25,6 +25,7 @@ Each job has exactly one owner:
 | Git safety and push gating | `.claude/hooks/git-safety.mjs` |
 | Large-file read guard | `.claude/hooks/read-guard.mjs` |
 | Dispatch rules: no opus without a reason, no Explore without a model | `.claude/hooks/dispatch-guard.mjs` |
+| Quick gate when an implementer tries to stop | `.claude/hooks/implementer-gate.mjs` |
 | Reset reminder, compaction instructions and restore | `.claude/hooks/context-guard.mjs` |
 
 Requires Git and Node.js 18 or newer; Python projects use `uv`. Everything used is free and open source.
@@ -183,6 +184,8 @@ Start any non-trivial task by asking Claude to use the `hybrid-workflow` skill (
 **Execution.** In `subagent-driven-development`, one reviewer per task applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Implementers run as the `task-implementer` agent and per-task reviewers as the `task-reviewer` agent, never as a general-purpose agent. Their files pin the model (`sonnet`), the effort, a turn limit (`maxTurns`) and a compaction window (`autoCompactWindow`). A task the plan marks as hard (numerics, units, periods, solver logic) gets `opus` on its dispatch, and so does the final branch review; searches get `haiku` or `sonnet` and never inherit the session model. The plan marks each hard task.
 
 **Why the limits.** In 26 measured sessions, subagents used 69% of all input tokens. Implementers took a median of 77 turns, and the half of them that passed 200,000 tokens of context used 89% of the implementers' input; one ran 290 turns and reached 904,000 tokens. A third of the dispatches went to `opus`, against the written rule. The `dispatch-guard` hook now enforces it: a dispatch on `opus` is denied unless its description carries `[hard]` or `[final-review]`, and an `Explore` dispatch is denied unless it passes a model; the message says how to fix the call. An agent that reaches its turn limit returns partial work: Claude reads its report and hands the rest to a fresh implementer as a new brief. A reviewer that stops early has not reviewed, and is run again.
+
+**Implementer gate.** When a `task-implementer` tries to stop, the `implementer-gate` hook runs the quick gate. If it fails, the implementer is sent back once with the gate's output, so the reviewer does not spend a round on a lint or format failure; a second stop always goes through. Turn it off with `implementerGate.enabled: false` in the gate config.
 
 **Cache and context per agent.** A subagent's prompt cache lives five minutes, even on a subscription. The implementer asks for an hour (`cacheTtl` in the gate config), because a long test run or a review round that outlasts five minutes makes it pay for its whole context again; the other agents keep the default, since an hour costs more to write. `plan-checker`, `security-reviewer` and `ml-correctness-reviewer` start without the `CLAUDE.md` hierarchy (`omitClaudeMd`), because they read their inputs from named files. Both settings need a recent Claude Code (2.1.248 and 2.1.271); older versions ignore them without a warning.
 

@@ -575,6 +575,9 @@ if (!GLOBAL) {
   const dispatchHook = path.join('.claude', 'hooks', 'dispatch-guard.mjs');
   if (!MINIMAL) writeManaged(dispatchHook, TPL_HOOK_DISPATCH());
   else if (exists(dispatchHook)) { fs.rmSync(dispatchHook); ok('REMOVE', dispatchHook); }
+  const stopHook = path.join('.claude', 'hooks', 'implementer-gate.mjs');
+  if (!MINIMAL) writeManaged(stopHook, TPL_HOOK_IMPLGATE());
+  else if (exists(stopHook)) { fs.rmSync(stopHook); ok('REMOVE', stopHook); }
   const AGENTS = { 'ml-correctness-reviewer.md': TPL_AGENT_ML, 'security-reviewer.md': TPL_AGENT_SEC };
   for (const [file, tpl] of Object.entries(AGENTS)) {
     const p = path.join('.claude', 'agents', file);
@@ -630,6 +633,8 @@ if (!GLOBAL) {
     setHook('PreToolUse', 'Read', 'read-guard.mjs');
     if (!MINIMAL) setHook('PreToolUse', 'Agent', 'dispatch-guard.mjs');
     else dropHook('PreToolUse', 'dispatch-guard.mjs');
+    if (!MINIMAL) setHook('SubagentStop', 'task-implementer', 'implementer-gate.mjs');
+    else dropHook('SubagentStop', 'implementer-gate.mjs');
     setHook('PostToolUse', 'Write|Edit|MultiEdit', 'py-format.mjs');
     // One script, four events: the reset reminder (a prompt, a subagent dispatch), what a
     // compaction must keep, and the working state after one.
@@ -792,6 +797,10 @@ if (!GLOBAL) {
       $comment: '.claude/hooks/context-guard.mjs asks for a reset (resume note, then /clear) once the main conversation passes resetAtTokens. 0 turns the reminder off.',
       resetAtTokens: 250000,
     },
+    implementerGate: {
+      $comment: '.claude/hooks/implementer-gate.mjs runs the quick gate when a task-implementer tries to stop and sends it back once if the gate fails. enabled: false turns it off.',
+      enabled: true,
+    },
     agents: structuredClone(AGENT_DEFAULTS),
     ignoredSources: {
       extensions: ['py', 'pyi', 'js', 'mjs', 'ts', 'sql'],
@@ -829,7 +838,7 @@ if (!GLOBAL) {
       const added = [];
       cur.checks = cur.checks || {};
       for (const [k, v] of Object.entries(gateConfig.checks)) if (!(k in cur.checks)) { cur.checks[k] = v; added.push(k); }
-      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'contextGuard', 'agents', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
+      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'contextGuard', 'implementerGate', 'agents', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
       if (Array.isArray(cur.quick) && !cur.quick.includes('context-budget')) { cur.quick.push('context-budget'); added.push('quick: context-budget'); }
       if (cur.workflow?.mode !== MODE) { cur.workflow = { ...(cur.workflow || {}), mode: MODE }; added.push(`workflow.mode=${MODE}`); }
       if (cur.workflow?.ui !== UI) { cur.workflow = { ...(cur.workflow || {}), ui: UI }; added.push(`workflow.ui=${UI}`); }
@@ -1098,7 +1107,7 @@ When unsure, ask the user which tier. Default to M.
    - **Ledger.** Keep the Superpowers ledger (\`progress.md\`) to one line per finished task; detail belongs in the task's report file. At a reset, if the ledger is above about 20 KB, move everything to \`progress-archive.md\` beside it except the first line, every \`Task <N>: complete\` line, the lines of the task in progress, and open or parked findings. Superpowers resumes from those lines.
 5. **Execute.** Superpowers \`executing-plans\` (M) or \`subagent-driven-development\` (L) with \`test-driven-development\`. Run \`node tools/quality-gate.mjs --quick\` before each commit.
    - **One reviewer per task.** In \`subagent-driven-development\`, dispatch one reviewer per task that applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Still review after every task.
-   - **Agents per role.** In \`subagent-driven-development\`, dispatch every implementer as the \`task-implementer\` agent and every per-task reviewer as the \`task-reviewer\` agent, never as \`general-purpose\`. Their files in \`.claude/agents/\` pin the model, effort, turn limit and compaction window (\`agents\` in the gate config). Use the Superpowers prompt templates as the dispatch prompt, unchanged. Pass a model only where a rule says so: for a task the plan marks as hard (numerics, units, periods, solver logic), pass \`model: opus\` on that dispatch; in the Superpowers fix loop, escalate as it says. Final branch review: \`opus\`. Put \`[hard]\` in the description of an opus dispatch for a hard task and \`[final-review]\` in the final branch review's; the \`dispatch-guard\` hook denies an opus dispatch without one, and an \`Explore\` dispatch without a model. Searches, \`Explore\` included: pass \`haiku\` for a mechanical scan and \`sonnet\` when the search needs judgment; never let a search inherit the session model. When writing the plan, mark each hard task.
+   - **Agents per role.** In \`subagent-driven-development\`, dispatch every implementer as the \`task-implementer\` agent and every per-task reviewer as the \`task-reviewer\` agent, never as \`general-purpose\`. Their files in \`.claude/agents/\` pin the model, effort, turn limit and compaction window (\`agents\` in the gate config). Use the Superpowers prompt templates as the dispatch prompt, unchanged. Pass a model only where a rule says so: for a task the plan marks as hard (numerics, units, periods, solver logic), pass \`model: opus\` on that dispatch; in the Superpowers fix loop, escalate as it says. Final branch review: \`opus\`. Put \`[hard]\` in the description of an opus dispatch for a hard task and \`[final-review]\` in the final branch review's; the \`dispatch-guard\` hook denies an opus dispatch without one, and an \`Explore\` dispatch without a model. The \`implementer-gate\` hook runs \`node tools/quality-gate.mjs --quick\` when a \`task-implementer\` tries to stop and sends it back once if the gate fails, so a lint or format failure never reaches the reviewer. Searches, \`Explore\` included: pass \`haiku\` for a mechanical scan and \`sonnet\` when the search needs judgment; never let a search inherit the session model. When writing the plan, mark each hard task.
    - **Turn limit.** An agent that reaches its turn limit returns partial work. Do not resume it by default: read its report file and \`git status\`, then write the rest of the task as a new brief for a fresh \`task-implementer\`. Resume the same agent only when a few steps remain. A \`task-reviewer\` that returns partial work has not reviewed the task: dispatch it again, and never count it as a pass.
    - **Mode.** Follow the execution mode in the plan's header; ask the user before changing it.
    - **Real data.** For a task the plan marks as reading or mapping real data, run it against the real data and report the spec's reconciliation checks before review.
@@ -1761,6 +1770,52 @@ if (args.subagent_type === 'Explore' && !model) {
   deny('Dispatch-guard: an Explore dispatch must pass a model, so the search does not inherit the session model. ' +
     'Pass haiku for a mechanical scan, or sonnet when the search needs judgment.');
 }
+process.exit(0);
+`;
+}
+
+function TPL_HOOK_IMPLGATE() {
+  return `#!/usr/bin/env node
+// .claude/hooks/implementer-gate.mjs — Claude Code SubagentStop hook (task-implementer).
+// Managed by hybrid_workflow.mjs. When a task-implementer tries to stop, run the quick quality
+// gate. If it fails, send the implementer back once with the gate's output, so the reviewer
+// never spends a round on a lint or format failure. A rule in prose is skipped some of the
+// time; a hook is not.
+//   - Blocks at most once: a second stop (stop_hook_active) always goes through.
+//   - Off with implementerGate.enabled = false in tools/quality-gate.config.json.
+//   - Fails open: no gate script, bad input, a gate that cannot run or runs too long.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+let input = {};
+try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
+if (input?.agent_type !== 'task-implementer' || input.stop_hook_active) process.exit(0);
+
+const root = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+try {
+  const cfg = JSON.parse(fs.readFileSync(path.join(root, 'tools', 'quality-gate.config.json'), 'utf8'));
+  if (cfg?.implementerGate?.enabled === false) process.exit(0);
+} catch { /* no gate config: keep the default, which is on */ }
+
+const gate = path.join(root, 'tools', 'quality-gate.mjs');
+if (!fs.existsSync(gate)) process.exit(0);
+
+const r = spawnSync(process.execPath, [gate, '--quick'], {
+  cwd: root, encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024,
+  env: { ...process.env, NO_COLOR: '1' },
+});
+if (r.error || r.status !== 1) process.exit(0); // 0 passed; anything but 1 is not a gate verdict
+
+const text = ((r.stdout || '') + (r.stderr || '')).replace(/\\x1b\\[[0-9;]*[A-Za-z]/g, '');
+let tail = text.split(/\\r?\\n/).filter((l) => l.trim()).slice(-40).join('\\n');
+if (tail.length > 3000) tail = tail.slice(-3000);
+process.stdout.write(JSON.stringify({
+  decision: 'block',
+  reason: 'The quick quality gate failed, so the task is not done. Fix what it reports, commit, run ' +
+    '\\\`node tools/quality-gate.mjs --quick\\\` again, then update your report file and report. ' +
+    'This check runs once; the reviewer will see any failure you leave.\\n\\n' + tail,
+}));
 process.exit(0);
 `;
 }
@@ -2579,6 +2634,8 @@ The \`read-guard\` hook denies Claude a whole-file Read of any text file above \
 The \`context-guard\` hook (\`.claude/hooks/context-guard.mjs\`) watches the size of the main conversation, because a long session re-reads its whole context on every turn. Once the conversation passes \`contextGuard.resetAtTokens\` (250,000 by default; 0 turns the reminder off), it tells Claude, on your next prompt and after each subagent dispatch, to finish the step in hand, write the resume note and ask you to run \`/clear\`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that states the current branch as its own (or the list of notes when none does), the newest ledger, and the list of path-scoped rules. Those rules are not restored by a compaction until a matching file is read again, so keep a rule that must always hold in \`CLAUDE.md\` or in a rule file without \`paths\`.
 
 The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`. The \`dispatch-guard\` hook (\`.claude/hooks/dispatch-guard.mjs\`, full mode only) enforces that rule: a dispatch on \`opus\` is denied unless its description carries \`[hard]\` (a task the plan marks as hard) or \`[final-review]\`, and an \`Explore\` dispatch is denied unless it passes a model. Its message says how to fix the call.
+
+The \`implementer-gate\` hook (\`.claude/hooks/implementer-gate.mjs\`, full mode only) runs the quick gate when a \`task-implementer\` tries to stop. If the gate fails, the implementer is sent back once with the gate's output and told to fix, commit and report; a second stop always goes through, so it cannot loop. It lets the agent stop when the gate script is missing or cannot run. \`implementerGate.enabled\` in the gate config turns it off.
 
 \`cacheTtl\` (\`5m\` or \`1h\`) sets how long an agent's prompt cache lives. A subagent gets five minutes even on a subscription; the implementer asks for an hour, because a long test run or a review round that outlasts five minutes makes it pay for its whole context again. An hour costs more to write, so the short-lived agents keep \`5m\`, which writes no line. The setting is read from the \`experimental\` map in the agent file (Claude Code 2.1.248 or later). \`plan-checker\`, \`security-reviewer\` and \`ml-correctness-reviewer\` set \`omitClaudeMd: true\` (2.1.271 or later): they read their inputs from named files, so the \`CLAUDE.md\` hierarchy that every subagent otherwise loads is cost without use. \`task-implementer\` and \`task-reviewer\` keep it, because they work to the project's standards.
 
