@@ -1104,6 +1104,7 @@ When unsure, ask the user which tier. Default to M.
    - **Task size.** Size each task to finish well inside the implementer's turn limit (\`agents.implementer.maxTurns\` in the gate config): one deliverable with its own test cycle. Split a task that mixes real-data work with new code.
    - **Test commands.** Each task names the exact command that runs the tests that cover it: the tests it adds and the existing ones it can break. The implementer runs them while iterating and the whole suite once before it reports. A named command beats a general instruction to work test-first. The plan check confirms that those commands exist.
    - **Test commands.** For each task the plan states the exact command that runs the tests that cover it (for example \`uv run pytest tests/test_x.py -q\`) and which test files the task adds, so the implementer runs them while iterating. The \`plan-checker\` confirms the commands exist.
+   - **Hard tasks.** Mark a task \`[hard]\` in its heading only for numerics, units, periods or solver logic, not for size or because it touches many files (split the task instead), and put one line under the heading: \`Why hard: <which of those, and where>\`. Only a marked task is dispatched on \`opus\`; \`dispatch-guard\` checks the plan, and \`plan-checker\` reports a mark with no reason and the share of tasks marked.
    - **Plan check.** After the plan's self-review and before execution starts, dispatch the \`plan-checker\` agent once with the plan and spec paths. It checks that what the plan cites as existing does exist in the code as stated. Correct the plan for every mismatch, or record why it stands. A check that did not finish is not a pass: run it again on the part it did not cover.
 4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and during execution when the \`context-guard\` hook reports the main conversation over its budget (\`contextGuard.resetAtTokens\` in the gate config) or after 4 tasks, whichever comes first. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". State the branch on a line that begins "Branch \`<name>\`": after a compaction the \`context-guard\` hook finds this session's note by that line. You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
    - **Ledger.** Keep the Superpowers ledger (\`progress.md\`) to one line per finished task; detail belongs in the task's report file. At a reset, if the ledger is above about 20 KB, move everything to \`progress-archive.md\` beside it except the first line, every \`Task <N>: complete\` line, the lines of the task in progress, and open or parked findings. Superpowers resumes from those lines.
@@ -1473,7 +1474,7 @@ Read the plan by section: Grep its task headings, then Read each task with offse
 2. **Files are marked.** Each file a task touches is marked Create, Modify or Test. A Create target does not exist yet; a Modify target does. If the plan does not mark its files, report that once, not once per path.
 3. **Line references.** A reference such as \`module.py:120-145\` still points at the code the task describes.
 4. **Interfaces agree.** A name or signature that one task produces is the one a later task consumes.
-5. **Commands.** Test and gate commands name paths and options that exist. Do not run anything that changes files or takes more than a minute.
+5. **Commands.** Test and gate commands name paths and options that exist. Do not run anything that changes files or takes more than a minute.\n6. **Hard marks.** Each task heading marked \`[hard]\` (or \`[opus]\`) has a \`Why hard:\` line that names numerics, units, periods or solver logic, not size or file count. Report every mark without one, and state the share of the tasks marked; more than about a third is a finding.
 
 A file the plan will create is not a finding; its absence is expected.
 
@@ -1750,8 +1751,12 @@ function TPL_HOOK_DISPATCH() {
 //   1. A dispatch on opus must say why: [hard] (a task the plan marks hard) or [final-review]
 //      in its description.
 //   2. An Explore dispatch must pass a model, haiku or sonnet.
-// It only ever denies these two cases; bad input or any other tool passes.
+//   3. A [hard] dispatch for "Task N" is checked against the slice's plan when it is on disk:
+//      the heading of Task N must carry [hard] (or [opus]). The marker in a description is typed
+//      by the same controller that chose opus; the plan is where the choice is reviewed.
+// It only ever denies these cases; bad input, any other tool, or a plan or task it cannot find passes.
 import fs from 'node:fs';
+import path from 'node:path';
 
 let input = {};
 try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
@@ -1774,6 +1779,33 @@ if (model.includes('opus') && !/\\[(hard|final-review)\\]/i.test(description)) {
     '(put [hard] in the description) and for the final branch review (put [final-review]). ' +
     'Otherwise drop the model parameter so the agent\\'s own file decides, or pass sonnet.');
 }
+function checkPlan() {
+  const m = /\\bTask\\s+([0-9A-Za-z]+)/i.exec(description);
+  if (!m) return;
+  const root = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const sdd = path.join(root, '.superpowers', 'sdd');
+  let best = null; // the plan-path file written last belongs to the slice in progress
+  try {
+    for (const d of fs.readdirSync(sdd, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
+      const f = path.join(sdd, d.name, 'plan-path');
+      try { const t = fs.statSync(f).mtimeMs; if (best === null || t > best.t) best = { t, f }; } catch { /* this slice has none */ }
+    }
+  } catch { return; }
+  if (!best) return;
+  let rel;
+  let plan;
+  try {
+    rel = fs.readFileSync(best.f, 'utf8').split(/\\r?\\n/)[0].trim();
+    plan = fs.readFileSync(path.resolve(root, rel), 'utf8');
+  } catch { return; }
+  const id = m[1].replace(/[^0-9A-Za-z]/g, '');
+  const heading = new RegExp('^#{2,4}\\\\s+Task\\\\s+' + id + '(?![0-9A-Za-z])[^\\\\n]*', 'im').exec(plan);
+  if (!heading || /\\[(hard|opus)\\]/i.test(heading[0])) return;
+  deny('Dispatch-guard: Task ' + m[1] + ' is not marked [hard] in ' + rel + '. Mark it there with a one-line "Why hard:" ' +
+    '(numerics, units, periods or solver logic) and tell the user, or drop the model parameter so the agent\\'s own file decides.');
+}
+if (model.includes('opus') && /\\[hard\\]/i.test(description)) checkPlan();
 if (args.subagent_type === 'Explore' && !model) {
   deny('Dispatch-guard: an Explore dispatch must pass a model, so the search does not inherit the session model. ' +
     'Pass haiku for a mechanical scan, or sonnet when the search needs judgment.');
@@ -2641,7 +2673,7 @@ The \`read-guard\` hook denies Claude a whole-file Read of any text file above \
 
 The \`context-guard\` hook (\`.claude/hooks/context-guard.mjs\`) watches the size of the main conversation, because a long session re-reads its whole context on every turn. Once the conversation passes \`contextGuard.resetAtTokens\` (250,000 by default; 0 turns the reminder off), it tells Claude, on your next prompt and after each subagent dispatch, to finish the step in hand, write the resume note and ask you to run \`/clear\`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that states the current branch as its own (or the list of notes when none does), the newest ledger, and the list of path-scoped rules. Those rules are not restored by a compaction until a matching file is read again, so keep a rule that must always hold in \`CLAUDE.md\` or in a rule file without \`paths\`.
 
-The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`. The \`dispatch-guard\` hook (\`.claude/hooks/dispatch-guard.mjs\`, full mode only) enforces that rule: a dispatch on \`opus\` is denied unless its description carries \`[hard]\` (a task the plan marks as hard) or \`[final-review]\`, and an \`Explore\` dispatch is denied unless it passes a model. Its message says how to fix the call.
+The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`. The \`dispatch-guard\` hook (\`.claude/hooks/dispatch-guard.mjs\`, full mode only) enforces that rule: a dispatch on \`opus\` is denied unless its description carries \`[hard]\` (a task the plan marks as hard) or \`[final-review]\`, and an \`Explore\` dispatch is denied unless it passes a model. A \`[hard]\` dispatch for \`Task N\` is also checked against the slice's plan (the \`plan-path\` file written last under \`.superpowers/sdd/\`): when the plan is on disk and the heading of Task N carries neither \`[hard]\` nor \`[opus]\`, the dispatch is denied; a plan or task the hook cannot find lets it through. Mark a task hard in the plan only for numerics, units, periods or solver logic, with a \`Why hard:\` line; \`plan-checker\` reports a mark with no reason and the share of tasks marked. Its message says how to fix the call.
 
 The \`implementer-gate\` hook (\`.claude/hooks/implementer-gate.mjs\`, full mode only) runs the quick gate when a \`task-implementer\` tries to stop. If the gate fails, the implementer is sent back once with the gate's output and told to fix, commit and report; a second stop always goes through, so it cannot loop. It lets the agent stop when the gate script is missing or cannot run. \`implementerGate.enabled\` in the gate config turns it off.
 
