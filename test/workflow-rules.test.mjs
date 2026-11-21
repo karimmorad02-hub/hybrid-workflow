@@ -130,3 +130,12 @@ test('the user guide says what an untrusted workspace does and does not apply', 
   const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
   assertPhrases(guide, ['does not yet trust', 'permissions.allow', 'hooks still run'], 'guide');
 });
+
+// Verified in a live session: launched from a subfolder of an installed repo, Claude Code did
+// not load the project's hooks (an opus dispatch with no marker was not denied).
+test('the skill and the guide say that a subfolder launch also leaves the project unloaded', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assert.ok(skill.includes('a subfolder counts'), 'skill lacks: a subfolder counts');
+  const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
+  assert.ok(guide.includes('a subfolder of the repo'), 'guide lacks: a subfolder of the repo');
+});

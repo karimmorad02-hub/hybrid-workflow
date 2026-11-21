@@ -424,7 +424,7 @@ Two follow-ups for AIC:
 
 **Claude Code warns that the workspace is not trusted, or asks to approve gate commands.** In a workspace Claude Code does not yet trust (a first run, or `claude -p` in CI), the project's `permissions.allow` entries are ignored, so `node tools/quality-gate.mjs` and the allowed git commands ask for approval. The hooks still run: a live test of an untrusted repo still denied an `opus` dispatch. Accept the trust dialog once in an interactive session, or set `hasTrustDialogAccepted` for the project, and the allow entries apply.
 
-**The skill says the project did not load.** The `hybrid-workflow` skill checks that `.claude/hooks/dispatch-guard.mjs` exists relative to the working directory. If it does not, Claude Code was started outside the repo folder, so its hooks and agents are not loaded. Restart it in the repo folder.
+**The skill says the project did not load.** The `hybrid-workflow` skill checks that `.claude/hooks/dispatch-guard.mjs` exists relative to the working directory. If it does not, Claude Code was started outside the repo folder, so its hooks and agents are not loaded. Starting it from a subfolder of the repo counts too: in a live test, a session launched from `tools/` did not load the project's hooks, and an `opus` dispatch with no marker went through. Restart it in the repo folder.
 
 **The Superpowers plugin didn't install from project settings.** A known Claude Code issue; install it manually with `claude plugin install superpowers@claude-plugins-official`.
 
