@@ -112,3 +112,21 @@ test('the implementer and the reviewer agents carry the same rules', () => {
     assert.ok(rev.includes(phrase), `reviewer lacks: ${phrase}`);
   }
 });
+
+// A measured session ran from the home folder: the project's hooks and agents were not loaded,
+// so there was no reset reminder and reviewers went out as general-purpose. No hook can warn
+// about being absent, so the skill checks first.
+test('the skill checks that the project loaded before it picks a tier', () => {
+  const skill = read(installed(), '.claude/skills/hybrid-workflow/SKILL.md');
+  assertPhrases(skill, [
+    '**Check the project loaded.**', '.claude/hooks/dispatch-guard.mjs', 'restart Claude Code', 'general-purpose',
+  ], 'skill');
+  assert.ok(skill.indexOf('**Check the project loaded.**') < skill.indexOf('## 1. Pick the tier'), 'the check must come before the tier');
+});
+
+// In a workspace Claude Code does not yet trust, project hooks still run but the project's
+// permissions.allow entries are ignored (verified in a live session), so gate commands ask.
+test('the user guide says what an untrusted workspace does and does not apply', () => {
+  const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
+  assertPhrases(guide, ['does not yet trust', 'permissions.allow', 'hooks still run'], 'guide');
+});
