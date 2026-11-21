@@ -4,6 +4,7 @@
 // the call, so the next attempt passes.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -108,4 +109,75 @@ test('the skill and the manual tell Claude about the markers and the hook', () =
   for (const phrase of ['`[hard]`', '`[final-review]`', '`dispatch-guard`']) assert.ok(skill.includes(phrase), `skill lacks ${phrase}`);
   const manual = read(repo, 'docs/workflow/HOW_TO_RUN.md');
   for (const phrase of ['`dispatch-guard`', '`[hard]`', 'cacheTtl', 'omitClaudeMd']) assert.ok(manual.includes(phrase), `manual lacks ${phrase}`);
+});
+
+// The marker in a description is typed by the same controller that chose opus. Where the slice's
+// plan is on disk, the guard also checks the plan: a task is hard only if its heading says so.
+const PLAN = [
+  '# Plan', '', '### Task 1: Loaders', '', '### Task 2: Leak-safe features [hard]', 'Why hard: leakage.', '',
+  '### Task 3: Cutoffs **[opus]**', '', '### Task 8: Plain', '', '### Task 8b: Units [hard]', 'Why hard: units.', '',
+].join('\n');
+
+function planRepo({ plan = PLAN, planPath = 'docs/superpowers/plans/p.md', write = true } = {}) {
+  const repo = makeRepo();
+  fs.cpSync(installed(), repo, { recursive: true, filter: (src) => path.basename(src) !== '.git' });
+  if (write) {
+    fs.mkdirSync(path.join(repo, 'docs/superpowers/plans'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'docs/superpowers/plans/p.md'), plan);
+  }
+  if (planPath) {
+    fs.mkdirSync(path.join(repo, '.superpowers/sdd/s1'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.superpowers/sdd/s1/plan-path'), `${planPath}\n`);
+  }
+  return repo;
+}
+const opus = (description) => ({ subagent_type: 'task-implementer', model: 'opus', description, prompt: 'x' });
+
+test('an opus dispatch for a task the plan does not mark hard is denied, naming the plan and the fix', () => {
+  const why = denied(dispatch(planRepo(), opus('Implement Task 1 [hard]')));
+  assert.match(why, /Task 1/);
+  assert.match(why, /docs\/superpowers\/plans\/p\.md/);
+  assert.match(why, /Why hard/);
+  assert.match(why, /drop the model/i);
+});
+
+test('a task the plan marks [hard] or [opus] passes, including ids like 8b', () => {
+  const repo = planRepo();
+  allowed(dispatch(repo, opus('Implement Task 2 [hard]')));
+  allowed(dispatch(repo, opus('Implement Task 3 [hard]')));
+  allowed(dispatch(repo, opus('Implement Task 8b [hard]')));
+});
+
+test('Task 8 is not satisfied by the heading of Task 8b', () => {
+  denied(dispatch(planRepo(), opus('Implement Task 8 [hard]')));
+});
+
+test('the plan is not consulted for [final-review], and cannot be when it is unreadable', () => {
+  const repo = planRepo();
+  allowed(dispatch(repo, { subagent_type: 'general-purpose', model: 'opus', description: 'Final branch review [final-review]', prompt: 'x' }));
+  allowed(dispatch(planRepo({ planPath: null }), opus('Implement Task 1 [hard]'))); // no plan-path file
+  allowed(dispatch(planRepo({ write: false }), opus('Implement Task 1 [hard]'))); // plan-path points nowhere
+  allowed(dispatch(repo, opus('Implement the loaders [hard]'))); // no task id to look up
+  allowed(dispatch(repo, opus('Implement Task 99 [hard]'))); // task not in the plan: cannot verify
+});
+
+test('with several slices the plan-path file written last is the one used', () => {
+  const repo = planRepo();
+  fs.mkdirSync(path.join(repo, '.superpowers/sdd/s0'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs/superpowers/plans/old.md'), '### Task 1: Old [hard]\n');
+  const old = path.join(repo, '.superpowers/sdd/s0/plan-path');
+  fs.writeFileSync(old, 'docs/superpowers/plans/old.md\n');
+  const past = new Date('2026-01-01T00:00:00Z');
+  fs.utimesSync(old, past, past);
+  denied(dispatch(repo, opus('Implement Task 1 [hard]'))); // s1 is newer and does not mark Task 1
+});
+
+test('the skill and the plan-checker carry the marking rule', () => {
+  const repo = installed();
+  const skill = read(repo, '.claude/skills/hybrid-workflow/SKILL.md');
+  for (const phrase of ['**Hard tasks.**', 'numerics, units, periods or solver logic', 'Why hard:', 'not for size', 'checks the plan']) {
+    assert.ok(skill.includes(phrase), `skill lacks: ${phrase}`);
+  }
+  const checker = read(repo, '.claude/agents/plan-checker.md');
+  for (const phrase of ['[hard]', 'Why hard', 'share of the tasks']) assert.ok(checker.includes(phrase), `plan-checker lacks: ${phrase}`);
 });
