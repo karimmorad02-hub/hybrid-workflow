@@ -18,9 +18,19 @@ function frontmatter(text) {
   const m = text.match(/^---\n([\s\S]*?)\n---\n/);
   assert.ok(m, 'no frontmatter block');
   const out = {};
+  let parent = null; // a key with no value opens a map; its indented lines belong to it
   for (const line of m[1].split('\n')) {
+    const nested = line.match(/^ {2}(\w+): (.+)$/);
+    if (nested) {
+      assert.ok(parent, `indented line with no map above it: ${line}`);
+      out[parent][nested[1]] = nested[2];
+      continue;
+    }
+    const open = line.match(/^(\w+):$/);
+    if (open) { parent = open[1]; out[parent] = {}; continue; }
     const i = line.indexOf(': ');
     assert.ok(i > 0, `frontmatter line is not "key: value": ${line}`);
+    parent = null;
     out[line.slice(0, i)] = line.slice(i + 2);
   }
   return out;
@@ -83,9 +93,9 @@ test('the agent bodies carry the rules that keep a long run cheap and recoverabl
 test('the limits come from the gate config, and a re-run applies a changed value', () => {
   const repo = fullInstall();
   const cfg = readConfig(repo);
-  assert.deepEqual(cfg.agents.implementer, { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000 });
-  assert.deepEqual(cfg.agents.reviewer, { model: 'sonnet', effort: 'xhigh', maxTurns: 60, autoCompactWindow: 200000 });
-  assert.deepEqual(cfg.agents.planChecker, { model: 'sonnet', effort: 'high', maxTurns: 60, autoCompactWindow: 200000 });
+  assert.deepEqual(cfg.agents.implementer, { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000, cacheTtl: '1h' });
+  assert.deepEqual(cfg.agents.reviewer, { model: 'sonnet', effort: 'xhigh', maxTurns: 60, autoCompactWindow: 200000, cacheTtl: '5m' });
+  assert.deepEqual(cfg.agents.planChecker, { model: 'sonnet', effort: 'high', maxTurns: 60, autoCompactWindow: 200000, cacheTtl: '5m' });
 
   cfg.agents.implementer.maxTurns = 90;
   cfg.agents.implementer.autoCompactWindow = 300000;
@@ -176,4 +186,56 @@ test('the diagnostics report the task agents', () => {
   seedVendored(repo);
   const r = runInstaller(repo, ['--full', '--vcs', 'none']);
   assert.match(r.out, /PASS\] task agents/);
+});
+
+// A subagent's prompt cache lives five minutes unless its file asks for an hour. An
+// implementer that waits on a long test run or a review round pays for its whole context
+// again when the cache has expired; a short-lived agent does not need the dearer hour.
+test('the implementer asks for a one-hour prompt cache; the short-lived agents keep the default', () => {
+  const repo = fullInstall();
+  assert.deepEqual(frontmatter(read(repo, IMPLEMENTER)).experimental, { cacheTtl: '1h' });
+  assert.ok(!('experimental' in frontmatter(read(repo, REVIEWER))));
+  assert.ok(!('experimental' in frontmatter(read(repo, CHECKER))));
+});
+
+test('cacheTtl comes from the gate config: a re-run applies it, 5m writes no block, a bad value stops the run', () => {
+  const repo = fullInstall();
+  const cfg = readConfig(repo);
+  cfg.agents.implementer.cacheTtl = '5m';
+  cfg.agents.reviewer.cacheTtl = '1h';
+  writeConfig(repo, cfg);
+  const r = runInstaller(repo, ['--vcs', 'github']);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!('experimental' in frontmatter(read(repo, IMPLEMENTER))));
+  assert.deepEqual(frontmatter(read(repo, REVIEWER)).experimental, { cacheTtl: '1h' });
+
+  const before = read(repo, REVIEWER);
+  cfg.agents.reviewer.cacheTtl = 'forever';
+  writeConfig(repo, cfg);
+  const bad = runInstaller(repo, ['--vcs', 'github']);
+  assert.notEqual(bad.code, 0);
+  assert.ok(bad.out.includes('agents.reviewer.cacheTtl'), bad.out);
+  assert.equal(read(repo, REVIEWER), before);
+});
+
+test('a config from before cacheTtl existed still gets the default for each agent', () => {
+  const repo = fullInstall();
+  const cfg = readConfig(repo);
+  for (const role of ['implementer', 'reviewer', 'planChecker']) delete cfg.agents[role].cacheTtl;
+  writeConfig(repo, cfg);
+  const r = runInstaller(repo, ['--vcs', 'github']);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(frontmatter(read(repo, IMPLEMENTER)).experimental, { cacheTtl: '1h' });
+});
+
+// Every subagent starts with the whole CLAUDE.md hierarchy and the standards it imports.
+// These three read what they need from named files, so that load is cost with no use.
+test('agents that read their own inputs start without CLAUDE.md; the others keep it', () => {
+  const repo = fullInstall();
+  for (const file of [CHECKER, '.claude/agents/security-reviewer.md', '.claude/agents/ml-correctness-reviewer.md']) {
+    assert.equal(frontmatter(read(repo, file)).omitClaudeMd, 'true', `${file} should set omitClaudeMd`);
+  }
+  for (const file of [IMPLEMENTER, REVIEWER]) {
+    assert.ok(!('omitClaudeMd' in frontmatter(read(repo, file))), `${file} needs the project standards in context`);
+  }
 });

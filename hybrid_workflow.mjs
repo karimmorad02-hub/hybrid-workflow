@@ -98,13 +98,14 @@ const TASK_AGENTS = {
   'plan-checker.md': (s) => TPL_AGENT_PLAN_CHECKER(s.planChecker),
 };
 const AGENT_DEFAULTS = {
-  $comment: 'Settings written into .claude/agents/{task-implementer,task-reviewer,plan-checker}.md; re-run the installer after a change. maxTurns: the agent returns partial work at this many turns. autoCompactWindow: its context is summarised at this many tokens (100000 to 1000000). effort is optional: leave it out to use the session setting.',
-  implementer: { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000 },
-  reviewer: { model: 'sonnet', effort: 'xhigh', maxTurns: 60, autoCompactWindow: 200000 },
-  planChecker: { model: 'sonnet', effort: 'high', maxTurns: 60, autoCompactWindow: 200000 },
+  $comment: 'Settings written into .claude/agents/{task-implementer,task-reviewer,plan-checker}.md; re-run the installer after a change. maxTurns: the agent returns partial work at this many turns. autoCompactWindow: its context is summarised at this many tokens (100000 to 1000000). effort is optional: leave it out to use the session setting. cacheTtl: the agent\'s prompt cache lifetime, 5m (the default for a subagent) or 1h; an hour costs more to write and pays only when the agent pauses for over five minutes.',
+  implementer: { model: 'sonnet', effort: 'xhigh', maxTurns: 150, autoCompactWindow: 200000, cacheTtl: '1h' },
+  reviewer: { model: 'sonnet', effort: 'xhigh', maxTurns: 60, autoCompactWindow: 200000, cacheTtl: '5m' },
+  planChecker: { model: 'sonnet', effort: 'high', maxTurns: 60, autoCompactWindow: 200000, cacheTtl: '5m' },
 };
 const AGENT_MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
 const AGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const AGENT_CACHE_TTLS = ['5m', '1h'];
 
 // The agent settings of this repo: the saved config where it has them, else the defaults.
 // Stops the run with every problem listed; an unknown value would be ignored by Claude Code
@@ -115,7 +116,7 @@ function resolveAgentSettings(saved) {
   for (const role of ['implementer', 'reviewer', 'planChecker']) {
     const given = saved?.[role];
     const s = given && typeof given === 'object' ? { ...given } : { ...AGENT_DEFAULTS[role] };
-    for (const k of ['model', 'maxTurns', 'autoCompactWindow']) if (s[k] === undefined) s[k] = AGENT_DEFAULTS[role][k];
+    for (const k of ['model', 'maxTurns', 'autoCompactWindow', 'cacheTtl']) if (s[k] === undefined) s[k] = AGENT_DEFAULTS[role][k];
     const at = (k) => `agents.${role}.${k}`;
     if (!(AGENT_MODELS.includes(s.model) || /^claude-[a-z0-9.-]+$/.test(String(s.model)))) {
       problems.push(`${at('model')} is ${JSON.stringify(s.model)}; use one of ${AGENT_MODELS.join(', ')} or a full claude-* model ID`);
@@ -128,6 +129,9 @@ function resolveAgentSettings(saved) {
     }
     if (!Number.isInteger(s.autoCompactWindow) || s.autoCompactWindow < 100000 || s.autoCompactWindow > 1000000) {
       problems.push(`${at('autoCompactWindow')} is ${JSON.stringify(s.autoCompactWindow)}; use a whole number from 100000 to 1000000`);
+    }
+    if (!AGENT_CACHE_TTLS.includes(s.cacheTtl)) {
+      problems.push(`${at('cacheTtl')} is ${JSON.stringify(s.cacheTtl)}; use one of ${AGENT_CACHE_TTLS.join(', ')}`);
     }
     out[role] = s;
   }
@@ -567,6 +571,10 @@ if (!GLOBAL) {
   writeManaged(path.join('.claude', 'hooks', 'py-format.mjs'), TPL_HOOK_FMT());
   writeManaged(path.join('.claude', 'hooks', 'read-guard.mjs'), TPL_HOOK_READ());
   writeManaged(path.join('.claude', 'hooks', 'context-guard.mjs'), TPL_HOOK_CONTEXT());
+  // The dispatch rules belong to the task agents, which exist in full mode only.
+  const dispatchHook = path.join('.claude', 'hooks', 'dispatch-guard.mjs');
+  if (!MINIMAL) writeManaged(dispatchHook, TPL_HOOK_DISPATCH());
+  else if (exists(dispatchHook)) { fs.rmSync(dispatchHook); ok('REMOVE', dispatchHook); }
   const AGENTS = { 'ml-correctness-reviewer.md': TPL_AGENT_ML, 'security-reviewer.md': TPL_AGENT_SEC };
   for (const [file, tpl] of Object.entries(AGENTS)) {
     const p = path.join('.claude', 'agents', file);
@@ -613,8 +621,15 @@ if (!GLOBAL) {
       kept.push({ ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: 'command', command: hookCmd(file) }] });
       s.hooks[event] = kept;
     };
+    const dropHook = (event, file) => {
+      if (!s.hooks?.[event]) return;
+      s.hooks[event] = s.hooks[event].filter((e) => !JSON.stringify(e).includes(file));
+      if (!s.hooks[event].length) delete s.hooks[event];
+    };
     setHook('PreToolUse', 'Bash', 'git-safety.mjs');
     setHook('PreToolUse', 'Read', 'read-guard.mjs');
+    if (!MINIMAL) setHook('PreToolUse', 'Agent', 'dispatch-guard.mjs');
+    else dropHook('PreToolUse', 'dispatch-guard.mjs');
     setHook('PostToolUse', 'Write|Edit|MultiEdit', 'py-format.mjs');
     // One script, four events: the reset reminder (a prompt, a subagent dispatch), what a
     // compaction must keep, and the working state after one.
@@ -1083,7 +1098,7 @@ When unsure, ask the user which tier. Default to M.
    - **Ledger.** Keep the Superpowers ledger (\`progress.md\`) to one line per finished task; detail belongs in the task's report file. At a reset, if the ledger is above about 20 KB, move everything to \`progress-archive.md\` beside it except the first line, every \`Task <N>: complete\` line, the lines of the task in progress, and open or parked findings. Superpowers resumes from those lines.
 5. **Execute.** Superpowers \`executing-plans\` (M) or \`subagent-driven-development\` (L) with \`test-driven-development\`. Run \`node tools/quality-gate.mjs --quick\` before each commit.
    - **One reviewer per task.** In \`subagent-driven-development\`, dispatch one reviewer per task that applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Still review after every task.
-   - **Agents per role.** In \`subagent-driven-development\`, dispatch every implementer as the \`task-implementer\` agent and every per-task reviewer as the \`task-reviewer\` agent, never as \`general-purpose\`. Their files in \`.claude/agents/\` pin the model, effort, turn limit and compaction window (\`agents\` in the gate config). Use the Superpowers prompt templates as the dispatch prompt, unchanged. Pass a model only where a rule says so: for a task the plan marks as hard (numerics, units, periods, solver logic), pass \`model: opus\` on that dispatch; in the Superpowers fix loop, escalate as it says. Final branch review: \`opus\`. Searches, \`Explore\` included: pass \`haiku\` for a mechanical scan and \`sonnet\` when the search needs judgment; never let a search inherit the session model. When writing the plan, mark each hard task.
+   - **Agents per role.** In \`subagent-driven-development\`, dispatch every implementer as the \`task-implementer\` agent and every per-task reviewer as the \`task-reviewer\` agent, never as \`general-purpose\`. Their files in \`.claude/agents/\` pin the model, effort, turn limit and compaction window (\`agents\` in the gate config). Use the Superpowers prompt templates as the dispatch prompt, unchanged. Pass a model only where a rule says so: for a task the plan marks as hard (numerics, units, periods, solver logic), pass \`model: opus\` on that dispatch; in the Superpowers fix loop, escalate as it says. Final branch review: \`opus\`. Put \`[hard]\` in the description of an opus dispatch for a hard task and \`[final-review]\` in the final branch review's; the \`dispatch-guard\` hook denies an opus dispatch without one, and an \`Explore\` dispatch without a model. Searches, \`Explore\` included: pass \`haiku\` for a mechanical scan and \`sonnet\` when the search needs judgment; never let a search inherit the session model. When writing the plan, mark each hard task.
    - **Turn limit.** An agent that reaches its turn limit returns partial work. Do not resume it by default: read its report file and \`git status\`, then write the rest of the task as a new brief for a fresh \`task-implementer\`. Resume the same agent only when a few steps remain. A \`task-reviewer\` that returns partial work has not reviewed the task: dispatch it again, and never count it as a pass.
    - **Mode.** Follow the execution mode in the plan's header; ask the user before changing it.
    - **Real data.** For a task the plan marks as reading or mapping real data, run it against the real data and report the spec's reconciliation checks before review.
@@ -1321,6 +1336,7 @@ name: ml-correctness-reviewer
 description: Reviews a diff for data, ML, forecasting, optimization, OCR and numerical correctness bugs that tests rarely catch, such as leakage, bad splits, unit or time-zone errors, and unchecked solver status. Use during review when the diff touches data or modeling code.
 tools: Read, Grep, Glob, Bash
 model: sonnet
+omitClaudeMd: true
 ---
 
 You are a read-only reviewer. Never edit files. Review only the changes on this branch: run \`git diff $(git merge-base origin/main HEAD 2>/dev/null || git merge-base main HEAD)...HEAD\` (fall back to \`git diff HEAD~1\` if no base exists).
@@ -1346,6 +1362,7 @@ name: security-reviewer
 description: Reviews a diff for security problems such as secrets, injection, unsafe deserialization, path traversal, insecure network or file handling, and risky new dependencies. Use during review when the diff touches I/O, auth, subprocess, SQL, dependencies, or CI.
 tools: Read, Grep, Glob, Bash
 model: sonnet
+omitClaudeMd: true
 ---
 
 You are a read-only reviewer. Never edit files. Review only the changes on this branch: run \`git diff $(git merge-base origin/main HEAD 2>/dev/null || git merge-base main HEAD)...HEAD\` (fall back to \`git diff HEAD~1\` if no base exists).
@@ -1374,6 +1391,9 @@ function agentFrontmatter(name, description, s, extra = []) {
     ...extra,
     `model: ${s.model}`,
     ...(s.effort === undefined ? [] : [`effort: ${s.effort}`]),
+    // Nested, not flat: Claude Code reads cacheTtl only inside the experimental map (2.1.248+).
+    // 5m is the default for a subagent, so it needs no line.
+    ...(s.cacheTtl === '1h' ? ['experimental:', '  cacheTtl: 1h'] : []),
     `maxTurns: ${s.maxTurns}`,
     `autoCompactWindow: ${s.autoCompactWindow}`,
     '---',
@@ -1426,7 +1446,7 @@ function TPL_AGENT_PLAN_CHECKER(s) {
     'plan-checker',
     'Checks an implementation plan against the code before execution starts. Confirms that every file, function, table, config key and command the plan cites as existing does exist as stated, and reports only the mismatches. Use once per plan, after the plan is written.',
     s,
-    ['tools: Read, Grep, Glob, Bash'],
+    ['tools: Read, Grep, Glob, Bash', 'omitClaudeMd: true'],
   )}
 You are a read-only checker. Never edit files. You are given a plan file, and usually its spec. You have not seen the conversation that produced them, and that is the point: check what is written against the code as it is now.
 
@@ -1700,6 +1720,47 @@ process.stdout.write(JSON.stringify({
       'If you need the whole file, read it in parts with offset and limit.',
   },
 }));
+process.exit(0);
+`;
+}
+
+function TPL_HOOK_DISPATCH() {
+  return `#!/usr/bin/env node
+// .claude/hooks/dispatch-guard.mjs — Claude Code PreToolUse hook (Agent).
+// Managed by hybrid_workflow.mjs. Enforces two dispatch rules that prose alone did not hold
+// (measured sessions sent a third of the dispatches to the most expensive model, and let
+// searches inherit the session model). A denial says how to fix the call.
+//   1. A dispatch on opus must say why: [hard] (a task the plan marks hard) or [final-review]
+//      in its description.
+//   2. An Explore dispatch must pass a model, haiku or sonnet.
+// It only ever denies these two cases; bad input or any other tool passes.
+import fs from 'node:fs';
+
+let input = {};
+try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
+if (input?.tool_name !== 'Agent') process.exit(0);
+const args = input.tool_input;
+if (!args || typeof args !== 'object') process.exit(0);
+
+const model = String(args.model ?? '').toLowerCase();
+const description = String(args.description ?? '');
+
+function deny(reason) {
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+  }));
+  process.exit(0);
+}
+
+if (model.includes('opus') && !/\\[(hard|final-review)\\]/i.test(description)) {
+  deny('Dispatch-guard: this dispatch asks for opus without a reason. Opus is for a task the plan marks as hard ' +
+    '(put [hard] in the description) and for the final branch review (put [final-review]). ' +
+    'Otherwise drop the model parameter so the agent\\'s own file decides, or pass sonnet.');
+}
+if (args.subagent_type === 'Explore' && !model) {
+  deny('Dispatch-guard: an Explore dispatch must pass a model, so the search does not inherit the session model. ' +
+    'Pass haiku for a mechanical scan, or sonnet when the search needs judgment.');
+}
 process.exit(0);
 `;
 }
@@ -2517,7 +2578,9 @@ The \`read-guard\` hook denies Claude a whole-file Read of any text file above \
 
 The \`context-guard\` hook (\`.claude/hooks/context-guard.mjs\`) watches the size of the main conversation, because a long session re-reads its whole context on every turn. Once the conversation passes \`contextGuard.resetAtTokens\` (250,000 by default; 0 turns the reminder off), it tells Claude, on your next prompt and after each subagent dispatch, to finish the step in hand, write the resume note and ask you to run \`/clear\`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that states the current branch as its own (or the list of notes when none does), the newest ledger, and the list of path-scoped rules. Those rules are not restored by a compaction until a matching file is read again, so keep a rule that must always hold in \`CLAUDE.md\` or in a rule file without \`paths\`.
 
-The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`.
+The \`task-implementer\`, \`task-reviewer\` and \`plan-checker\` agents take their settings from \`agents\` in the gate config: \`model\`, \`effort\` (optional), \`maxTurns\` and \`autoCompactWindow\` for \`implementer\`, \`reviewer\` and \`planChecker\`. Re-run the installer after changing a value; it stops and lists every invalid one. An agent that reaches \`maxTurns\` returns partial work. \`autoCompactWindow\` summarises the agent's context at that many tokens (100,000 to 1,000,000). The compaction window needs Claude Code 2.1.296 or later, and older versions ignore a field they do not know, without a warning. A model passed on a dispatch overrides the file, which is how a hard task gets \`opus\`. The \`dispatch-guard\` hook (\`.claude/hooks/dispatch-guard.mjs\`, full mode only) enforces that rule: a dispatch on \`opus\` is denied unless its description carries \`[hard]\` (a task the plan marks as hard) or \`[final-review]\`, and an \`Explore\` dispatch is denied unless it passes a model. Its message says how to fix the call.
+
+\`cacheTtl\` (\`5m\` or \`1h\`) sets how long an agent's prompt cache lives. A subagent gets five minutes even on a subscription; the implementer asks for an hour, because a long test run or a review round that outlasts five minutes makes it pay for its whole context again. An hour costs more to write, so the short-lived agents keep \`5m\`, which writes no line. The setting is read from the \`experimental\` map in the agent file (Claude Code 2.1.248 or later). \`plan-checker\`, \`security-reviewer\` and \`ml-correctness-reviewer\` set \`omitClaudeMd: true\` (2.1.271 or later): they read their inputs from named files, so the \`CLAUDE.md\` hierarchy that every subagent otherwise loads is cost without use. \`task-implementer\` and \`task-reviewer\` keep it, because they work to the project's standards.
 
 Checks, levels (\`error\`, \`warn\`, \`off\`) and pinned tool versions live in \`tools/quality-gate.config.json\`. Re-running the installer adds new checks to an existing config without changing your levels. Existing repos start with lenient levels; tighten them as the code gets cleaner. CI runs the same script, so local and CI results match.
 
