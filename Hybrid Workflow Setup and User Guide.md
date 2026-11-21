@@ -1,6 +1,6 @@
 # Hybrid Workflow: Setup and User Guide
 
-Oct 8, 2026 · updated Nov 14, 2026 · @Karim Morad
+Oct 8, 2026 · updated Nov 21, 2026 · @Karim Morad
 
 ## Overview
 
@@ -24,6 +24,7 @@ Each job has exactly one owner:
 | Lint, format, types, tests, dependency audit, security scan, secrets, architecture, records, docs build | `tools/quality-gate.mjs` |
 | Git safety and push gating | `.claude/hooks/git-safety.mjs` |
 | Large-file read guard | `.claude/hooks/read-guard.mjs` |
+| Dispatch rules: no opus without a reason, no Explore without a model | `.claude/hooks/dispatch-guard.mjs` |
 | Reset reminder, compaction instructions and restore | `.claude/hooks/context-guard.mjs` |
 
 Requires Git and Node.js 18 or newer; Python projects use `uv`. Everything used is free and open source.
@@ -181,7 +182,9 @@ Start any non-trivial task by asking Claude to use the `hybrid-workflow` skill (
 
 **Execution.** In `subagent-driven-development`, one reviewer per task applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Implementers run as the `task-implementer` agent and per-task reviewers as the `task-reviewer` agent, never as a general-purpose agent. Their files pin the model (`sonnet`), the effort, a turn limit (`maxTurns`) and a compaction window (`autoCompactWindow`). A task the plan marks as hard (numerics, units, periods, solver logic) gets `opus` on its dispatch, and so does the final branch review; searches get `haiku` or `sonnet` and never inherit the session model. The plan marks each hard task.
 
-**Why the limits.** In 26 measured sessions, subagents used 69% of all input tokens. Implementers took a median of 77 turns, and the half of them that passed 200,000 tokens of context used 89% of the implementers' input; one ran 290 turns and reached 904,000 tokens. A third of the dispatches went to `opus`, against the written rule. An agent that reaches its turn limit returns partial work: Claude reads its report and hands the rest to a fresh implementer as a new brief. A reviewer that stops early has not reviewed, and is run again.
+**Why the limits.** In 26 measured sessions, subagents used 69% of all input tokens. Implementers took a median of 77 turns, and the half of them that passed 200,000 tokens of context used 89% of the implementers' input; one ran 290 turns and reached 904,000 tokens. A third of the dispatches went to `opus`, against the written rule. The `dispatch-guard` hook now enforces it: a dispatch on `opus` is denied unless its description carries `[hard]` or `[final-review]`, and an `Explore` dispatch is denied unless it passes a model; the message says how to fix the call. An agent that reaches its turn limit returns partial work: Claude reads its report and hands the rest to a fresh implementer as a new brief. A reviewer that stops early has not reviewed, and is run again.
+
+**Cache and context per agent.** A subagent's prompt cache lives five minutes, even on a subscription. The implementer asks for an hour (`cacheTtl` in the gate config), because a long test run or a review round that outlasts five minutes makes it pay for its whole context again; the other agents keep the default, since an hour costs more to write. `plan-checker`, `security-reviewer` and `ml-correctness-reviewer` start without the `CLAUDE.md` hierarchy (`omitClaudeMd`), because they read their inputs from named files. Both settings need a recent Claude Code (2.1.248 and 2.1.271); older versions ignore them without a warning.
 
 **Plan check.** Before execution starts, the `plan-checker` agent reads the plan with fresh eyes and confirms that every file, function, table, config key and command the plan cites as existing does exist as stated. It reports only mismatches. Reviewers are given the recorded decisions that apply (a decision register, ADRs) and do not re-open them.
 
@@ -324,7 +327,7 @@ The principle: lessons that recur become rules; rules that are mechanical become
 
 - `docs/LESSONS.md`, `docs/standards/*.md`, `docs/adr/*.md`, `docs/architecture/*.c4`, `docs/implementation/*.md`: maintained by Claude, reviewed by you.
 - `zensical.toml` and `docs/index.md`: the documentation site's settings and landing page.
-- `tools/quality-gate.config.json`: check levels, tool versions, drift patterns, domains and folder mappings, read-guard and context-budget thresholds, the reset budget (`contextGuard.resetAtTokens`) and the task agents' settings (`agents`: `model`, `effort`, `maxTurns`, `autoCompactWindow`).
+- `tools/quality-gate.config.json`: check levels, tool versions, drift patterns, domains and folder mappings, read-guard and context-budget thresholds, the reset budget (`contextGuard.resetAtTokens`) and the task agents' settings (`agents`: `model`, `effort`, `maxTurns`, `autoCompactWindow`, `cacheTtl`).
 - `CLAUDE.md` outside the marked block, `pyproject.toml`, CI files, `.claude/settings.json`, `.mcp.json`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`.
 
 Keep `docs/standards/` as a master copy you sync across repos; it becomes more valuable as each repo promotes lessons into it.

@@ -79,6 +79,6 @@ test('the user guide describes the agents, the hook and the measured reasons', (
   const guide = fs.readFileSync(path.join(HW, 'Hybrid Workflow Setup and User Guide.md'), 'utf8');
   assertPhrases(guide, [
     '`task-implementer`', '`task-reviewer`', '`plan-checker`', 'context-guard',
-    '`contextGuard.resetAtTokens`', 'maxTurns', 'autoCompactWindow', 'updated Nov 14, 2026',
+    '`contextGuard.resetAtTokens`', 'maxTurns', 'autoCompactWindow', 'updated Nov 21, 2026',
   ], 'guide');
 });
