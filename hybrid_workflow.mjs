@@ -1432,8 +1432,7 @@ You work inside two limits: a turn limit, and a context that is summarised when 
 - **After your context is summarised,** re-read the brief and your report file before the next edit. They are the source of truth; the summary is not.
 - **Stop early when the task does not fit.** If about half of your turn limit is gone and less than half of the brief's steps are done, stop at a committed state whose tests pass. Report \`BLOCKED\` with what is done and what remains, so the rest can go to a fresh implementer.
 - **Read small.** Grep for the part you need, then Read it with offset and limit. Do not re-read a file you have just edited.
-- **Tests.** While iterating, run the commands the brief names. Do not edit a test that existed before the task to make it pass: if such a test is wrong, say so in your report and leave it failing, or stop with \`BLOCKED\`. New tests for the task are yours to write.
-- **Tests.** While iterating, run the commands the brief names. Do not edit a test that existed before the task to make it pass: if one looks wrong, say so in your report, and change it only when the brief says to.
+- **Tests.** While iterating, run the commands the brief names. Do not edit a test that existed before the task to make it pass: if such a test is wrong, say so in your report and leave it failing, or stop with \`BLOCKED\`; change it only when the brief says to. New tests for the task are yours to write.
 - **Keep output small.** Send the output of a long command to a log file and read the part you need. While iterating, run only the tests the task touches; run the wider suite once before you report.
 - **Long runs.** Start anything that takes more than a few minutes in the background and wait for its completion notification. Never wait in a sleep loop.
 - **Scripts.** Put any script longer than one line in a file in the scratch folder and run the file. No heredocs and no multi-line \`-c\` strings.
