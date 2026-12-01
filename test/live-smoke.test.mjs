@@ -8,11 +8,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { HW } from './helpers.mjs';
 
 const SCRIPT = path.join(HW, 'scripts', 'live-smoke.mjs');
-const live = await import(SCRIPT);
+const live = await import(pathToFileURL(SCRIPT).href);
 const made = [];
 process.on('exit', () => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 
