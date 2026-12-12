@@ -76,9 +76,11 @@ test('the core standard carries the acceptance-check rule', () => {
   assert.match(read(repo, 'docs/standards/core.md'), /Make every acceptance check able to fail/);
 });
 
-test('the GitHub CI template pins setup-uv to an exact version', () => {
+test('the GitHub CI template pins every action to a commit, with its version beside it', () => {
   const repo = fullInstall();
   const ci = read(repo, '.github/workflows/quality-gate.yml');
-  assert.match(ci, /astral-sh\/setup-uv@v10\.2\.0/);
-  assert.doesNotMatch(ci, /setup-uv@v10\s*$/m);
+  const uses = ci.match(/^\s*- uses: .*$/gm);
+  assert.ok(uses.length >= 8);
+  for (const line of uses) assert.match(line, /@[0-9a-f]{40} {2}# v\d+\.\d+\.\d+$/, line);
+  assert.match(ci, /astral-sh\/setup-uv@[0-9a-f]{40} {2}# v10\.2\.0/);
 });

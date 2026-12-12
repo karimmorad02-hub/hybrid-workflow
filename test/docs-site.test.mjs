@@ -135,7 +135,7 @@ test('the GitHub CI template builds and uploads the site', () => {
   assert.match(ci, /\n  docs:\n/);
   assert.match(ci, /run: node tools\/quality-gate\.mjs --docs-build/);
   assert.match(ci, /name: docs-site\n\s+path: site\n/);
-  assert.equal(ci.match(/astral-sh\/setup-uv@v10\.2\.0/g).length, 2);
+  assert.equal(ci.match(/astral-sh\/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 {2}# v10\.2\.0/g).length, 2);
 });
 
 test('the GitLab CI template builds the site and keeps it as an artifact', () => {
