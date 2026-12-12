@@ -236,6 +236,8 @@ The read-guard hook stops Claude from reading a whole text file larger than `rea
 
 The context-guard hook does three things. When the main conversation passes the reset budget, it tells Claude to finish the step in hand, write the resume note and ask you to run `/clear`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that states the current branch as its own (or the list of notes when none does), the newest ledger, and the list of path-scoped rules, because a compaction does not restore those rules until a matching file is read again. Keep a rule that must always hold in `CLAUDE.md` or in a rule file without `paths`.
 
+The format, read-guard and context-guard hooks work on the checkout Claude is in. Inside a git worktree they use the worktree's gate, config, branch and resume notes, not those of the folder the session started in.
+
 ## Git rules: pushing and merging
 
 Everything reaches `main` through a pull request (GitHub) or merge request (GitLab). Claude prepares it; you merge it.

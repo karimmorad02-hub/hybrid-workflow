@@ -1685,7 +1685,12 @@ try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.
 const file = input?.tool_input?.file_path;
 if (!file || !/\\.pyi?$/.test(file)) process.exit(0);
 
-const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// The checkout Claude works in. CLAUDE_PROJECT_DIR stays at the folder the session started
+// in, so inside a git worktree it names the main checkout. The hook input's cwd follows the
+// worktree, and git turns it into that checkout's root even from a subfolder.
+const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : start;
 const gate = path.join(root, 'tools', 'quality-gate.mjs');
 if (!fs.existsSync(gate)) process.exit(0);
 
@@ -1705,6 +1710,7 @@ function TPL_HOOK_READ() {
 // Claude to Grep for the section it needs, then Read it with offset/limit. Reads that
 // already pass offset or limit go through, as do images, PDFs and notebooks.
 // Threshold: readGuard.maxKB in tools/quality-gate.config.json (default 80).
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -1715,7 +1721,12 @@ const file = args.file_path;
 if (!file || args.offset != null || args.limit != null) process.exit(0);
 if (/\\.(png|jpe?g|gif|webp|bmp|pdf|ipynb)$/i.test(file)) process.exit(0);
 
-const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// The checkout Claude works in. CLAUDE_PROJECT_DIR stays at the folder the session started
+// in, so inside a git worktree it names the main checkout. The hook input's cwd follows the
+// worktree, and git turns it into that checkout's root even from a subfolder.
+const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : start;
 let maxKB = 80;
 try {
   const cfg = JSON.parse(fs.readFileSync(path.join(root, 'tools', 'quality-gate.config.json'), 'utf8'));
@@ -1875,13 +1886,18 @@ function TPL_HOOK_CONTEXT() {
 //     current branch as its own, and the path-scoped rules, which a compaction does not restore.
 //
 // The hook only adds context. It never blocks: an error is written to stderr and it exits 0.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 let input = {};
 try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
-const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// The checkout Claude works in. CLAUDE_PROJECT_DIR stays at the folder the session started
+// in, so inside a git worktree it names the main checkout. The hook input's cwd follows the
+// worktree, and git turns it into that checkout's root even from a subfolder.
+const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : start;
 const event = input.hook_event_name;
 const TAIL_BYTES = 2 * 1024 * 1024;
 
