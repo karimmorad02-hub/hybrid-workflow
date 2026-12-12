@@ -109,5 +109,5 @@ test('an existing CI workflow without the docs job gets a notice, and is left as
   assert.equal(r.code, 0, r.out);
   assert.equal(read(repo, '.github/workflows/quality-gate.yml'), old);
   assert.match(r.out, /ACTION.*docs job/);
-  assert.match(r.out, /ACTION.*setup-uv@v10\.2\.0/);
+  assert.match(r.out, /ACTION.*setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 \(v10\.2\.0\)/);
 });

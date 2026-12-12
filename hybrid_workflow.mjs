@@ -38,9 +38,13 @@ const PINS = {
   ruff: '0.16.10',
   mypy: '2.4.0',
   pytest: '9.1.1',
+  'pytest-testmon': '2.4.2',
+  'pytest-cov': '7.1.0',
+  'diff-cover': '12.0.0',
   'pip-audit': '2.10.1',
   deptry: '0.25.1',
   bandit: '1.9.4',
+  zizmor: '1.25.2',
   zensical: '0.0.73',
 };
 const UV_VERSION = '0.12.23';
@@ -229,7 +233,8 @@ const USAGE = `Usage: node hybrid_workflow.mjs [options]
 Managed files (refreshed on every run):
   .claude/skills/{hybrid-workflow,architecture-sync,compound-learnings,implementation-record}
   .claude/agents/{*-reviewer,task-implementer,plan-checker}.md, .claude/hooks/*.mjs,
-  tools/quality-gate.mjs, docs/workflow/HOW_TO_RUN.md, and the index block inside CLAUDE.md`;
+  tools/quality-gate.mjs, tools/plan-waves.mjs, docs/workflow/HOW_TO_RUN.md, and the index block
+  inside CLAUDE.md`;
 
 let GLOBAL = false;
 let LOCAL = false; // explicit name for the default per-repo run
@@ -338,7 +343,7 @@ if (GLOBAL) {
 
   const gi = exists('.gitignore') ? fs.readFileSync('.gitignore', 'utf8') : '';
   const lines = gi.split(/\r?\n/);
-  const wanted = ['.venv/', '__pycache__/', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', 'dist-arch/', 'node_modules/', '.env'];
+  const wanted = ['.venv/', '__pycache__/', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', 'dist-arch/', 'node_modules/', '.env', '.testmondata', '.coverage', '.coverage.xml'];
   const missing = wanted.filter((e) => !lines.includes(e));
   if (missing.length) {
     const sep = gi === '' || gi.endsWith('\n') ? '' : '\n';
@@ -753,6 +758,9 @@ if (!GLOBAL) {
   // ----------------------------------------------------------------------------
   step(7, 'Installing quality gate and CI...');
   writeManaged(path.join('tools', 'quality-gate.mjs'), TPL_GATE());
+  const wavesTool = path.join('tools', 'plan-waves.mjs');
+  if (!MINIMAL) writeManaged(wavesTool, TPL_PLAN_WAVES());
+  else if (exists(wavesTool)) { fs.rmSync(wavesTool); ok('REMOVE', wavesTool); }
 
   const lvl = (strictLevel, lenientLevel) => (STRICT ? strictLevel : lenientLevel);
   const uvHint = 'install uv: https://docs.astral.sh/uv/';
@@ -761,12 +769,14 @@ if (!GLOBAL) {
     versions: PINS,
     src: 'auto',
     architectureDir: 'docs/architecture',
-    quick: ['lint', 'format', 'drift', 'ignored-sources', 'context-budget'],
+    quick: ['lint', 'format', 'drift', 'ignored-sources', 'context-budget', 'tests-changed'],
     checks: {
       lint: { level: lvl('error', 'warn'), when: 'python', cmd: 'uvx ruff@{ruff} check .', install: uvHint },
       format: { level: lvl('error', 'warn'), when: 'python', cmd: 'uvx ruff@{ruff} format --check .', install: uvHint },
       types: { level: lvl('error', 'warn'), when: 'python', cmd: 'uv run --with mypy=={mypy} mypy {src} --ignore-missing-imports --exclude (^|/)(\\.venv|venv|build|dist|node_modules)/', install: uvHint },
       tests: { level: 'error', when: 'python', cmd: 'uv run --with pytest=={pytest} pytest -q', softExitCodes: { 5: 'no tests collected' }, install: uvHint },
+      'tests-changed': { level: lvl('error', 'warn'), when: 'python', quickOnly: true, cmd: 'uv run --with pytest=={pytest} --with pytest-testmon=={pytest-testmon} pytest -q --testmon', softExitCodes: { 5: 'no tests collected' }, install: uvHint },
+      'changed-coverage': { level: 'warn', when: 'python', builtin: 'changed-coverage' },
       deps: exists('pyproject.toml') || !exists('requirements.txt')
         ? { level: 'warn', when: 'python', requires: 'pyproject.toml', cmd: 'uv run --with pip-audit=={pip-audit} pip-audit', install: uvHint }
         : { level: 'warn', when: 'python', requires: 'requirements.txt', cmd: 'uvx pip-audit@{pip-audit} -r requirements.txt', install: uvHint },
@@ -780,6 +790,12 @@ if (!GLOBAL) {
       'context-budget': { level: 'warn', builtin: 'context-budget' },
       'impl-record': { level: 'warn', builtin: 'impl-record' },
       'docs-build': { level: 'warn', requires: 'zensical.toml', cmd: 'uvx zensical@{zensical} build --clean --strict', install: uvHint },
+      'workflow-audit': { level: 'warn', requires: '.github/workflows', cmd: 'uvx zizmor@{zizmor} --offline .github/workflows', install: uvHint },
+    },
+    changedCoverage: {
+      $comment: 'changed-coverage check (full gate and CI): lines changed since the base branch that no test runs. It reuses .coverage.xml when the tests check wrote one in the same run; otherwise it runs testCmd once more.',
+      failUnder: 80,
+      testCmd: 'uv run --with pytest=={pytest} --with pytest-cov=={pytest-cov} pytest -q --cov --cov-report=xml:.coverage.xml',
     },
     implRecord: {
       $comment: 'impl-record check: source changes committed on a branch should come with a change under dir (implementation-record skill). ackToken in a commit message acknowledges a small fix.',
@@ -840,8 +856,9 @@ if (!GLOBAL) {
       const added = [];
       cur.checks = cur.checks || {};
       for (const [k, v] of Object.entries(gateConfig.checks)) if (!(k in cur.checks)) { cur.checks[k] = v; added.push(k); }
-      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'contextGuard', 'implementerGate', 'agents', 'implRecord']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
+      for (const k of ['drift', 'ignoredSources', 'standards', 'readGuard', 'contextBudget', 'contextGuard', 'implementerGate', 'agents', 'implRecord', 'changedCoverage']) if (!(k in cur)) { cur[k] = gateConfig[k]; added.push(k); }
       if (Array.isArray(cur.quick) && !cur.quick.includes('context-budget')) { cur.quick.push('context-budget'); added.push('quick: context-budget'); }
+      if (Array.isArray(cur.quick) && added.includes('tests-changed')) note('NOTE', `${gateCfgPath}: the tests-changed check (only the tests an edit affects) runs in the quick gate once you add "tests-changed" to "quick".`);
       if (cur.workflow?.mode !== MODE) { cur.workflow = { ...(cur.workflow || {}), mode: MODE }; added.push(`workflow.mode=${MODE}`); }
       if (cur.workflow?.ui !== UI) { cur.workflow = { ...(cur.workflow || {}), ui: UI }; added.push(`workflow.ui=${UI}`); }
       const versions = cur.versions || {};
@@ -885,7 +902,7 @@ if (!GLOBAL) {
       note('ACTION', `${file} has no docs job: add one that runs "node tools/quality-gate.mjs --docs-build" and keeps site/ as an artifact (docs/workflow/HOW_TO_RUN.md, section 6).`);
     }
     if (/setup-uv@v10\s*$/m.test(text)) {
-      note('ACTION', `${file} uses astral-sh/setup-uv@v10, a tag that does not exist: change it to astral-sh/setup-uv@v10.2.0.`);
+      note('ACTION', `${file} uses astral-sh/setup-uv@v10, a tag that does not exist: change it to astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 (v10.2.0).`);
     }
   };
   if (VCS === 'github' || VCS === 'both') {
@@ -1108,11 +1125,13 @@ When unsure, ask the user which tier. Default to M.
    - **Task size.** Size each task to finish well inside the implementer's turn limit (\`agents.implementer.maxTurns\` in the gate config): one deliverable with its own test cycle. Split a task that mixes real-data work with new code.
    - **Test commands.** Each task names the exact command that runs the tests that cover it: the tests it adds and the existing ones it can break, so the implementer runs them while iterating and the whole suite once before it reports. A named command beats a general instruction to work test-first. The plan check confirms that those commands exist.
    - **Hard tasks.** Mark a task \`[hard]\` in its heading only for numerics, units, periods or solver logic, not for size or because it touches many files (split the task instead), and put one line under the heading: \`Why hard: <which of those, and where>\`. Only a marked task is dispatched on \`opus\`; \`dispatch-guard\` checks the plan, and \`plan-checker\` reports a mark with no reason and the share of tasks marked.
-   - **Plan check.** After the plan's self-review and before execution starts, dispatch the \`plan-checker\` agent once with the plan and spec paths. It checks that what the plan cites as existing does exist in the code as stated. Correct the plan for every mismatch, or record why it stands. A check that did not finish is not a pass: run it again on the part it did not cover.
+   - **Task dependencies.** Give each task a \`**Files:**\` list (Create, Modify, Test, Delete) and a \`Depends on:\` line naming the earlier tasks it needs, or \`Depends on: nothing\`. \`node tools/plan-waves.mjs <plan>\` reads them and groups the tasks into waves that can run at the same time; a plan with a \`| Wave | Tasks |\` table is checked against it.
+   - **Plan check.** After the plan's self-review and before execution starts, dispatch the \`plan-checker\` agent once with the plan and spec paths. It checks that what the plan cites as existing does exist in the code as stated, and runs \`tools/plan-waves.mjs\` on the plan. Correct the plan for every mismatch, or record why it stands. A check that did not finish is not a pass: run it again on the part it did not cover.
 4. **Reset.** Stop for a reset after the spec is approved, after the plan is written, and during execution when the \`context-guard\` hook reports the main conversation over its budget (\`contextGuard.resetAtTokens\` in the gate config) or after 4 tasks, whichever comes first. At each stop, write a short resume note to \`.superpowers/sdd/<slice>/resume.md\` (branch, last commit, next task, the last task with an implementation-record section, measured durations of long runs, open findings; point to the spec and plan instead of repeating them), then ask the user to run \`/clear\` and start the next session with "resume from \`<path>\`". State the branch on a line that begins "Branch \`<name>\`": after a compaction the \`context-guard\` hook finds this session's note by that line. You cannot run \`/clear\` yourself. The plan on disk is the source of truth.
    - **Ledger.** Keep the Superpowers ledger (\`progress.md\`) to one line per finished task; detail belongs in the task's report file. At a reset, if the ledger is above about 20 KB, move everything to \`progress-archive.md\` beside it except the first line, every \`Task <N>: complete\` line, the lines of the task in progress, and open or parked findings. Superpowers resumes from those lines.
 5. **Execute.** Superpowers \`executing-plans\` (M) or \`subagent-driven-development\` (L) with \`test-driven-development\`. Run \`node tools/quality-gate.mjs --quick\` before each commit.
    - **One reviewer per task.** In \`subagent-driven-development\`, dispatch one reviewer per task that applies the spec-compliance checklist and then the code-quality checklist, instead of two separate reviewers. Still review after every task.
+   - **Parallel waves.** When \`node tools/plan-waves.mjs <plan>\` reports no ERROR, the tasks of one wave may run at the same time, in place of the Superpowers rule of one implementer at a time: dispatch each as a \`task-implementer\` with \`isolation: worktree\`, at most three at once unless the user says otherwise. Review each task on its own branch, then merge the branches in task order and run \`node tools/quality-gate.mjs --quick\` after each merge. If a merge conflicts, stop the wave and run the later task again on the merged branch. Run a task that reads real data, or one the plan lists under \`User stops:\`, on its own. Start the next wave only after every task of this one is merged.
    - **Agents per role.** In \`subagent-driven-development\`, dispatch every implementer as the \`task-implementer\` agent and every per-task reviewer as the \`task-reviewer\` agent, never as \`general-purpose\`. Their files in \`.claude/agents/\` pin the model, effort, turn limit and compaction window (\`agents\` in the gate config). Use the Superpowers prompt templates as the dispatch prompt, unchanged. Pass a model only where a rule says so: for a task the plan marks as hard (numerics, units, periods, solver logic), pass \`model: opus\` on that dispatch; in the Superpowers fix loop, escalate as it says. Final branch review: \`opus\`. Put \`[hard]\` in the description of an opus dispatch for a hard task and \`[final-review]\` in the final branch review's; the \`dispatch-guard\` hook denies an opus dispatch without one, and an \`Explore\` dispatch without a model. The \`implementer-gate\` hook runs \`node tools/quality-gate.mjs --quick\` when a \`task-implementer\` tries to stop and sends it back once if the gate fails, so a lint or format failure never reaches the reviewer. Searches, \`Explore\` included: pass \`haiku\` for a mechanical scan and \`sonnet\` when the search needs judgment; never let a search inherit the session model. When writing the plan, mark each hard task.
    - **Turn limit.** An agent that reaches its turn limit returns partial work. Do not resume it by default: read its report file and \`git status\`, then write the rest of the task as a new brief for a fresh \`task-implementer\`. Resume the same agent only when a few steps remain. A \`task-reviewer\` that returns partial work has not reviewed the task: dispatch it again, and never count it as a pass.
    - **Changed tests.** Put in each task's review package the test files that existed before the task and were changed by it (\`git diff --diff-filter=M --name-only <base>...HEAD\` over the test folders). The reviewer reads each change against the brief: a weakened or deleted assertion, or a looser tolerance, is a finding unless the brief called for it.
@@ -1474,7 +1493,7 @@ Read the plan by section: Grep its task headings, then Read each task with offse
 2. **Files are marked.** Each file a task touches is marked Create, Modify or Test. A Create target does not exist yet; a Modify target does. If the plan does not mark its files, report that once, not once per path.
 3. **Line references.** A reference such as \`module.py:120-145\` still points at the code the task describes.
 4. **Interfaces agree.** A name or signature that one task produces is the one a later task consumes.
-5. **Commands.** Test and gate commands name paths and options that exist. Do not run anything that changes files or takes more than a minute.\n6. **Hard marks.** Each task heading marked \`[hard]\` (or \`[opus]\`) has a \`Why hard:\` line that names numerics, units, periods or solver logic, not size or file count. Report every mark without one, and state the share of the tasks marked; more than about a third is a finding.
+5. **Commands.** Test and gate commands name paths and options that exist. Do not run anything that changes files or takes more than a minute.\n6. **Waves.** Run \`node tools/plan-waves.mjs <plan>\` when that file exists. Report each ERROR line as a blocker and each WARN line as minor, and list the tasks its hints name. When the plan has no wave table of its own, add its wave list after your table or your one-line verdict.\n7. **Hard marks.** Each task heading marked \`[hard]\` (or \`[opus]\`) has a \`Why hard:\` line that names numerics, units, periods or solver logic, not size or file count. Report every mark without one, and state the share of the tasks marked; more than about a third is a finding.
 
 A file the plan will create is not a finding; its absence is expected.
 
@@ -2080,7 +2099,7 @@ function TPL_GATE() {
 // Customize checks, levels and tool versions in tools/quality-gate.config.json.
 //
 //   node tools/quality-gate.mjs                 full gate (records a push stamp on success)
-//   node tools/quality-gate.mjs --quick         fast pre-commit loop (lint, format, drift)
+//   node tools/quality-gate.mjs --quick         fast pre-commit loop (lint, format, drift, tests the edit affects)
 //   node tools/quality-gate.mjs --only a,b      run selected checks
 //   node tools/quality-gate.mjs --drift         architecture drift report only
 //   node tools/quality-gate.mjs --fix <file>    format + autofix one Python file (used by hook)
@@ -2364,6 +2383,36 @@ function implRecord() {
 }
 
 // ------------------------------------------------------------------------------
+// Changed-line coverage: lines changed since the base branch that no test runs.
+// Reuses .coverage.xml when the tests check wrote it in this run; otherwise runs
+// changedCoverage.testCmd, then diff-cover against the base commit.
+// ------------------------------------------------------------------------------
+function changedCoverage() {
+  const c = cfg.changedCoverage || {};
+  const b = base();
+  if (!b) return { skip: 'no base branch found (main or master)' };
+  const split = (s) => (s ? s.split(/\\r?\\n/).filter(Boolean) : []);
+  const changed = [...split(git('diff', '--name-only', b)), ...split(git('ls-files', '--others', '--exclude-standard'))]
+    .filter((f) => /\\.py$/.test(f));
+  if (!changed.length) return { ok: true, lines: ['No Python changes since the base branch.'] };
+  const xml = '.coverage.xml';
+  const fresh = fs.existsSync(xml) && fs.statSync(xml).mtimeMs >= started;
+  if (!fresh) {
+    const cmd = c.testCmd || 'uv run --with pytest=={pytest} --with pytest-cov=={pytest-cov} pytest -q --cov --cov-report=xml:.coverage.xml';
+    const t = run(fill(cmd));
+    if (t.missing) return CI ? { ok: false, lines: ['uv is not installed (https://docs.astral.sh/uv/)'] } : { skip: 'uv not installed' };
+    if (!fs.existsSync(xml)) return { ok: false, lines: ['The tests wrote no .coverage.xml:', ...stripAnsi(t.out).split(/\\r?\\n/).slice(-15)] };
+  }
+  const tool = versions['diff-cover'] ? \`diff-cover@\${versions['diff-cover']}\` : 'diff-cover';
+  const r = run(['uvx', tool, xml, \`--compare-branch=\${b}\`, \`--fail-under=\${Number(c.failUnder ?? 80)}\`]);
+  if (r.missing) return CI ? { ok: false, lines: ['uv is not installed (https://docs.astral.sh/uv/)'] } : { skip: 'uv not installed' };
+  const lines = stripAnsi(r.out).split(/\\r?\\n/).filter((l) => l.trim() && !/^-+$/.test(l.trim()));
+  const total = lines.find((l) => /^Coverage:/.test(l)) || '';
+  if (r.code === 0) return { ok: true, lines: [total ? \`Changed lines covered: \${total.replace(/^Coverage:\\s*/, '')}\` : 'Changed lines are covered.'] };
+  return { ok: false, lines: [...lines, 'Fix: add tests that run these lines, or lower changedCoverage.failUnder.'] };
+}
+
+// ------------------------------------------------------------------------------
 // Push stamp: records the tree that passed the full gate. The git-safety hook
 // only allows \`git push\` when HEAD's tree matches this stamp.
 // ------------------------------------------------------------------------------
@@ -2445,6 +2494,7 @@ console.log(dim(\`Quality gate\${QUICK ? ' (quick)' : ''}\${CI ? ' [CI]' : ''} �
 for (const [name, check] of Object.entries(cfg.checks || {})) {
   if (ONLY && !ONLY.includes(name)) continue;
   if (!ONLY && QUICK && !(cfg.quick || []).includes(name)) continue;
+  if (!ONLY && !QUICK && check.quickOnly) continue; // e.g. tests-changed: the full gate runs every test
   const level = check.level || 'error';
   if (level === 'off') continue;
 
@@ -2459,7 +2509,7 @@ for (const [name, check] of Object.entries(cfg.checks || {})) {
   if (check.requires && !fs.existsSync(check.requires)) { push('skip', \`\${check.requires} not found\`); continue; }
 
   if (check.builtin) {
-    const fn = { drift, 'ignored-sources': ignoredSources, 'context-budget': contextBudget, 'impl-record': implRecord }[check.builtin];
+    const fn = { drift, 'ignored-sources': ignoredSources, 'context-budget': contextBudget, 'impl-record': implRecord, 'changed-coverage': changedCoverage }[check.builtin];
     if (!fn) { push('fail', \`unknown builtin "\${check.builtin}"\`); continue; }
     const d = fn();
     if (d.skip) push('skip', d.skip);
@@ -2506,6 +2556,496 @@ if (errors) process.exit(1);
 const warnExit = Number(val('--warn-exit-code'));
 if (warns && warnExit) process.exit(warnExit);
 process.exit(0);
+`;
+}
+
+function TPL_PLAN_WAVES() {
+  return `#!/usr/bin/env node
+// ==============================================================================
+// tools/plan-waves.mjs: which tasks of a plan can run at the same time.
+// Managed by hybrid_workflow.mjs: re-running the installer overwrites this file.
+//
+// Reads a Superpowers-style plan (### Task N headings, a **Files:** list per task, and
+// optional "Depends on:", "Consumes:" and "User stops:" lines) and works out the order the
+// tasks must keep. A later task waits for an earlier one when:
+//   - its "Depends on:" line or a "Consumes:" line names that task;
+//   - both create, modify, delete or test the same file;
+//   - it names a file, or a name from a "Produces:" line, that the earlier task creates or changes;
+//   - it has no "Depends on:" line and its text names the earlier task (not in a sentence that
+//     says it does not depend on it);
+//   - the earlier task sets up the project (creates pyproject.toml, package.json and the like);
+//   - either task has no file list and no "Depends on:" line, so plan order is kept;
+//   - the earlier task is listed under "User stops:".
+// It groups the tasks into waves: every task in a wave can start once the earlier waves are
+// merged. When the plan has its own Wave table, it checks that table against the order.
+//
+//   node tools/plan-waves.mjs <plan.md>          waves, the table check and hints
+//   node tools/plan-waves.mjs <plan.md> --json   the same as JSON
+// Exit code: 0 when the plan's own table (if any) keeps every hard dependency, 1 when it
+// breaks one or leaves a task out, 2 on a usage or read error.
+// ==============================================================================
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WRITE_KINDS = new Set(['create', 'modify', 'delete', 'test', 'rename', 'move']);
+const PATH_RE = /^[\\w.\\-/@+]+$/;
+const EXT_RE = /\\.[A-Za-z0-9]{1,8}$/;
+
+function stripParens(s) {
+  let out = '';
+  let depth = 0;
+  for (const ch of s) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (depth === 0) out += ch;
+  }
+  return out;
+}
+
+function cleanPath(tok) {
+  let t = tok.trim().replace(/^\\.\\//, '');
+  t = t.replace(/:[\\d,\\- ]+$/, ''); // line numbers: file.py:12-27, file.py:104,113
+  t = t.replace(/[.,;]+$/, '');
+  if (!t || !PATH_RE.test(t)) return null;
+  if (!t.includes('/') && !EXT_RE.test(t)) return null;
+  if (/^\\d/.test(t) && !t.includes('/')) return null; // 1.5, 0.12.0
+  return t;
+}
+
+// Paths named in one "- Modify: ..." bullet. Text in brackets is a note, not a path, and the
+// list ends at its first sentence break. A bare file name sits in the folder of the path
+// before it in the same bullet: \`src/afp/models/base.py\`, \`registry.py\`.
+function bulletPaths(text, ctx = { dir: '' }) {
+  const body = stripParens(text).split(/\\.\\s+(?=[A-Z])/)[0];
+  const out = [];
+  let dir = ctx.dir;
+  for (const m of body.matchAll(/\`([^\`]+)\`/g)) {
+    const p = cleanPath(m[1]);
+    if (!p) continue;
+    if (p.includes('/')) {
+      out.push(p);
+      dir = p.endsWith('/') ? p : path.posix.dirname(p) + '/';
+    } else {
+      out.push(dir && dir !== './' ? dir + p : p);
+    }
+  }
+  ctx.dir = dir;
+  return out;
+}
+
+// Task numbers in a "Depends on" text. Only its first sentence counts. A plain list ("1, 2",
+// "Tasks 3, 4 and 5") gives every number; in prose only numbers after "Task" or "Tasks" count,
+// so a date or a count in the same sentence is not read as a task.
+export function taskNumbers(text) {
+  const t = stripParens(text).split(/\\.(?:\\s|$)/)[0].replace(/\\*\\*/g, '');
+  if (/^\\s*(nothing|none|no task|—|-)\\b/i.test(t)) return [];
+  const list = new RegExp('^\\\\s*(?:tasks?\\\\s+)?' + ID_LIST + '\\\\s*$', 'i');
+  if (list.test(t)) return expandIds(t);
+  const ids = [];
+  for (const m of t.matchAll(new RegExp('\\\\bTasks?\\\\s+(' + ID_LIST + ')', 'gi'))) ids.push(...expandIds(m[1]));
+  return ids;
+}
+
+const NOT_DEP = /\\b(?:not|no longer|never)\\s+(?:depend|need|wait|use)|independent|in parallel|run together/i;
+
+// "2, 4 and 6", "2–7" or "2-7" (a range), "12b".
+const ID_LIST = '\\\\d+[a-z]?(?:\\\\s*(?:,|and|,\\\\s*and|–|—|-|to)\\\\s*\\\\d+[a-z]?)*';
+function expandIds(s) {
+  const out = [];
+  for (const part of s.replace(/\\btasks?\\b/gi, '').split(/,|\\band\\b/i)) {
+    const r = part.match(/^\\s*(\\d+)\\s*(?:–|—|-|to)\\s*(\\d+)\\s*$/i);
+    if (r && +r[2] >= +r[1] && +r[2] - +r[1] < 100) {
+      for (let i = +r[1]; i <= +r[2]; i++) out.push(String(i));
+    } else {
+      for (const m of part.matchAll(/\\b(\\d+[a-z]?)\\b/gi)) out.push(m[1].toLowerCase());
+    }
+  }
+  return out;
+}
+
+// Tasks named in a "Consumes:" text: "\`CountryPack\` (Task 2)", "\`replay_model\` (11)",
+// "Tasks 2–7". Unlike "Depends on", a number in brackets counts here, since that is how these
+// lines name the task a name comes from.
+function consumedIds(text) {
+  const ids = [];
+  for (const m of text.matchAll(new RegExp('\\\\(\\\\s*(?:Tasks?\\\\s+)?(' + ID_LIST + ')\\\\s*\\\\)', 'gi'))) ids.push(...expandIds(m[1]));
+  const lead = stripParens(text).match(new RegExp('^\\\\s*(?:[-*]\\\\s+)?Tasks?\\\\s+(' + ID_LIST + ')', 'i'));
+  if (lead) ids.push(...expandIds(lead[1]));
+  return ids;
+}
+
+export function parsePlan(md) {
+  const lines = md.split(/\\r?\\n/);
+  const tasks = [];
+  const header = [];
+  let cur = null;
+  let level = 0;
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\\s*(\`\`\`|~~~)/.test(line)) inFence = !inFence;
+    const h = !inFence && line.match(/^(#{2,4})\\s+Task\\s+(\\d+[a-z]?)\\b(.*)$/i);
+    if (h) {
+      cur = { id: h[2].toLowerCase(), title: h[3].replace(/^[\\s:.–—-]+/, '').trim(), lines: [] };
+      level = h[1].length;
+      tasks.push(cur);
+      continue;
+    }
+    const other = !inFence && line.match(/^(#{1,6})\\s/);
+    if (cur && other && other[1].length <= level) cur = null;
+    if (cur) cur.lines.push(line);
+    else if (!tasks.length) header.push(line);
+  }
+  if (!tasks.length) throw new Error('no "### Task N" headings found');
+
+  for (const t of tasks) {
+    t.order = tasks.indexOf(t);
+    t.writes = new Map(); // path -> kind
+    t.creates = new Set();
+    t.declared = null;
+    t.consumes = [];
+    t.symbols = new Set();
+    let inFiles = false;
+    const ctx = { dir: '' };
+    let block = null; // { kind: 'consumes'|'produces', indent }
+    for (const line of t.lines) {
+      const lead = line.match(/^(\\s*)/)[1].length;
+      if (block && line.trim() && lead > block.indent) {
+        if (block.kind === 'consumes') t.consumes.push(...consumedIds(line));
+        else addProduced(t.symbols, line);
+        continue;
+      }
+      block = null;
+      const io = line.match(/^(\\s*)[-*]\\s+\\**(Consumes|Produces)\\**:\\**\\s*(.*)$/i);
+      if (io) {
+        block = { kind: io[2].toLowerCase(), indent: io[1].length };
+        if (block.kind === 'consumes') t.consumes.push(...consumedIds(io[3]));
+        else addSymbols(t.symbols, io[3], true);
+        continue;
+      }
+      if (/^\\*\\*Files:?\\*\\*:?/i.test(line.trim())) { inFiles = true; continue; }
+      if (inFiles) {
+        const b = line.match(/^\\s*[-*]\\s+(\\w+)(?:\\s*\\([^)]*\\))?\\s*:\\s*(.*)$/);
+        if (b) {
+          const kind = b[1].toLowerCase();
+          if (WRITE_KINDS.has(kind) && kind !== 'test') {
+            // Brackets that list names (\`Forecaster\`, \`register\`) say what the task changes; a
+            // bracket of prose only describes the file.
+            for (const g of b[2].matchAll(/\\(([^()]*)\\)/g)) {
+              const words = g[1].replace(/\`[^\`]*\`/g, ' ').split(/[\\s,;:]+/).filter(Boolean);
+              if (words.length <= 4) addSymbols(t.symbols, g[1]);
+            }
+          }
+          if (WRITE_KINDS.has(kind)) {
+            for (const p of bulletPaths(b[2], ctx)) {
+              if (p.endsWith('/')) continue;
+              if (!t.writes.has(p) || kind === 'create') t.writes.set(p, kind);
+              if (kind === 'create') t.creates.add(p);
+            }
+          }
+          continue;
+        }
+        if (line.trim() === '' || /^\\s{2,}\\S/.test(line)) continue;
+        inFiles = false;
+      }
+      const prod = line.match(/\\*\\*(?:Produces|Interfaces):?\\*\\*:?(.*)$/i);
+      if (prod) addSymbols(t.symbols, prod[1], true);
+      const d = line.match(/^\\s*(?:\\*\\*)?Depends on(?:\\*\\*)?\\s*:?(?:\\*\\*)?\\s*(.*)$/i);
+      if (d && t.declared === null) {
+        const seg = d[1].split(/\\*\\*[A-Z][^*]*:\\*\\*/)[0];
+        t.declared = taskNumbers(seg);
+      }
+    }
+    t.text = t.lines.join('\\n');
+  }
+
+  const head = header.join('\\n');
+  const stopLine = head.match(/\\*\\*User stops?:?\\*\\*:?\\s*(.*)/i);
+  const userStops = stopLine
+    ? [...stopLine[1].split(/\\.\\s/)[0].matchAll(/Task\\s+(\\d+[a-z]?)/gi)].map((m) => m[1].toLowerCase())
+    : [];
+  return { tasks, userStops, table: parseWaveTable(lines) };
+}
+
+// The plan's own "| Wave | Tasks | ..." table, if it has one.
+function parseWaveTable(lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const cells = splitRow(lines[i]);
+    if (!cells) continue;
+    const wi = cells.findIndex((c) => /^wave$/i.test(c));
+    const ti = cells.findIndex((c) => /^tasks?$/i.test(c));
+    if (wi < 0 || ti < 0) continue;
+    const waves = [];
+    for (let j = i + 2; j < lines.length; j++) {
+      const row = splitRow(lines[j]);
+      if (!row) break;
+      const cell = row[ti] || '';
+      const plain = stripParens(cell);
+      waves.push({
+        wave: row[wi],
+        ids: [...plain.matchAll(/\\b(\\d+[a-z]?)\\b/g)].map((m) => m[1].toLowerCase()),
+        inOrder: /\\bthen\\b|in order|sequential/i.test(cell),
+      });
+    }
+    return waves.length ? waves : null;
+  }
+  return null;
+}
+
+// Names a task adds or changes: backticked identifiers such as \`register\`, \`IssueManifestV2\`,
+// \`set_cadence(...)\`. Short or common words are skipped, so a mention elsewhere means real use.
+const COMMON = new Set(['None', 'True', 'False', 'self', 'path', 'data', 'name', 'main', 'test', 'tests', 'config', 'docs']);
+// With onlyDefinitions, a name counts only where the text defines it (\`name(args) -> T\`,
+// \`class Name\`, \`NAME = ...\`), not where it only mentions a name another task makes.
+function addSymbols(set, text, onlyDefinitions = false) {
+  for (const m of text.matchAll(/\`([^\`]+)\`/g)) {
+    const s = m[1].trim();
+    if (/[/]/.test(s)) continue;
+    let name;
+    if (onlyDefinitions) {
+      // A signature (\`f(x: int) -> T\`), a class, a constant or a typed attribute; a bare call
+      // such as \`shift_issue(t, -1)\` is a use, not a definition.
+      const d = s.match(/^(?:@[\\w.]+(?:\\([^)]*\\))?\\s+)?(?:class\\s+)?(?:[A-Za-z_]\\w*\\.)*([A-Za-z_]\\w*)\\s*(?:\\(|=|:|\\[)/);
+      if (!d || !(/->|\\bclass\\s|^[\\w.]+\\s*=[^=]|^[\\w.]+\\s*:\\s*\\S/.test(s))) continue;
+      name = d[1];
+    } else {
+      const d = s.match(/^(?:[A-Za-z_]\\w*\\.)*([A-Za-z_]\\w*)$/);
+      if (!d) continue;
+      name = d[1];
+    }
+    // A plain lower-case word (\`load\`, \`cycle\`) is too common to show use; keep names with an
+    // underscore or a capital, such as \`refit_at_issue\` or \`IssueManifestV2\`.
+    if (name.length < 5 || COMMON.has(name) || !/_|[A-Z]/.test(name.slice(1)) && !/^[A-Z]/.test(name)) continue;
+    set.add(name);
+  }
+}
+
+// One line under "Produces:": its first backticked name is the thing produced
+// ("\`ColumnSpec\` (frozen dataclass): ..."); later ones count only as definitions.
+function addProduced(set, line) {
+  const first = line.match(/^\\s*[-*]\\s+(?:\\*\\*[^*]*\\*\\*:?\\s*)?\`([^\`]+)\`/);
+  if (first) addSymbols(set, '\`' + first[1].split(/[\\s(:]/)[0].replace(/^.*::/, '') + '\`');
+  addSymbols(set, line, true);
+}
+
+function splitRow(line) {
+  if (!/^\\s*\\|.*\\|\\s*$/.test(line)) return null;
+  return line.trim().slice(1, -1).split('|').map((c) => c.trim());
+}
+
+export function analyse(plan) {
+  const { tasks, userStops } = plan;
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const edges = new Map(); // \`\${a}>\${b}\` -> { from, to, reasons: [] }
+  const problems = [];
+  const add = (from, to, reason) => {
+    const key = \`\${from.id}>\${to.id}\`;
+    if (!edges.has(key)) edges.set(key, { from: from.id, to: to.id, reasons: [] });
+    edges.get(key).reasons.push(reason);
+  };
+
+  for (const t of tasks) {
+    for (const id of t.declared || []) {
+      const d = byId.get(id);
+      if (!d) problems.push({ level: 'warn', msg: \`Task \${t.id} depends on Task \${id}, which the plan does not have\` });
+      else if (d === t) continue;
+      else if (d.order > t.order) problems.push({ level: 'error', msg: \`Task \${t.id} depends on Task \${id}, which comes later in the plan\` });
+      else add(d, t, 'declared');
+    }
+  }
+  for (const t of tasks) {
+    for (const id of new Set(t.consumes)) {
+      const d = byId.get(id);
+      if (d && d.order < t.order) add(d, t, 'consumes');
+    }
+    // An earlier task named in the text of a task with no "Depends on" line.
+    if (t.declared === null) {
+      // A sentence that says the tasks are independent ("does not depend on Task 2") is skipped.
+      const prose = t.text.split(/(?<=[.;])\\s+/).filter((s) => !NOT_DEP.test(s)).join(' ');
+      for (const m of prose.matchAll(new RegExp('\\\\bTasks?\\\\s+(' + ID_LIST + ')', 'gi'))) {
+        for (const id of expandIds(m[1])) {
+          const d = byId.get(id);
+          if (d && d.order < t.order) add(d, t, \`names Task \${d.id}\`);
+        }
+      }
+    }
+  }
+  // A task that creates the project's manifest sets the project up: every later task waits.
+  const MANIFEST = /^(pyproject\\.toml|package\\.json|Cargo\\.toml|go\\.mod|setup\\.py|setup\\.cfg)$/;
+  for (const s of tasks) {
+    if (![...s.creates].some((p) => MANIFEST.test(p))) continue;
+    for (const t of tasks) if (t.order > s.order) add(s, t, \`Task \${s.id} sets up the project\`);
+  }
+  for (let i = 0; i < tasks.length; i++) {
+    for (let j = i + 1; j < tasks.length; j++) {
+      const a = tasks[i];
+      const b = tasks[j];
+      for (const p of a.writes.keys()) if (b.writes.has(p)) add(a, b, \`both edit \${p}\`);
+      for (const [p, kind] of a.writes) {
+        if (b.writes.has(p) || kind === 'test') continue;
+        const mod = p.replace(/^src\\//, '').replace(/\\.py$/, '').replace(/\\/__init__$/, '').replace(/\\//g, '.');
+        if (b.text.includes(p) || (p.endsWith('.py') && mod.includes('.') && b.text.includes(mod))) {
+          add(a, b, \`uses \${p}, which Task \${a.id} \${kind === 'create' ? 'creates' : 'changes'}\`);
+        }
+      }
+      const used = [...a.symbols].filter((s) => new RegExp('\`[^\`]*\\\\b' + s + '\\\\b[^\`]*\`').test(b.text));
+      if (used.length) add(a, b, \`uses \${used.slice(0, 3).map((s) => '\`' + s + '\`').join(', ')} from Task \${a.id}\`);
+    }
+  }
+  for (const id of userStops) {
+    const s = byId.get(id);
+    if (!s) continue;
+    for (const t of tasks) if (t.order > s.order) add(s, t, 'user stop');
+  }
+
+  // A task with neither a file list nor a "Depends on" line could touch anything: keep it in
+  // plan order with the tasks either side of it rather than guess that it is independent.
+  tasks.forEach((t, i) => {
+    if (t.writes.size || t.declared !== null || t.consumes.length) return;
+    if (i > 0) add(tasks[i - 1], t, 'no file list or "Depends on" line, so kept in plan order');
+    if (i + 1 < tasks.length) add(t, tasks[i + 1], \`Task \${t.id} has no file list or "Depends on" line, so kept in plan order\`);
+  });
+
+
+  // Earliest wave of each task: one after the latest wave it waits on.
+  const wave = new Map();
+  for (const t of tasks) {
+    let w = 1;
+    for (const e of edges.values()) if (e.to === t.id) w = Math.max(w, wave.get(e.from) + 1);
+    wave.set(t.id, w);
+  }
+  const waves = [];
+  for (const t of tasks) (waves[wave.get(t.id) - 1] ||= []).push(t.id);
+
+  // A later task that names an earlier one in prose but waits on nothing from it, and tasks
+  // with no file list (only their declared dependencies order them).
+  const mentions = [];
+  for (const t of tasks) {
+    if (t.declared === null) continue;
+    const seen = new Set();
+    for (const m of t.text.matchAll(/\\bTask\\s+(\\d+[a-z]?)\\b/gi)) {
+      const d = byId.get(m[1].toLowerCase());
+      if (d && d.order < t.order && !seen.has(d.id) && !waitsOn(edges, t.id, d.id)) seen.add(d.id);
+    }
+    if (seen.size) mentions.push(\`\${t.id} (\${[...seen].join(', ')})\`);
+  }
+  if (mentions.length) problems.push({ level: 'hint', msg: \`These tasks name an earlier task that their "Depends on" line leaves out; check them: \${mentions.join('; ')}\` });
+  if (!tasks.some((t) => t.declared !== null || t.consumes.length)) {
+    problems.push({ level: 'warn', msg: 'No task has a "Depends on" line, so these waves rest on file lists and names alone. A task can still need another one\\'s behaviour without naming its file: add "Depends on:" lines before running waves in parallel.' });
+  }
+  const noFiles = tasks.filter((t) => !t.writes.size).map((t) => t.id);
+  if (noFiles.length) problems.push({ level: 'hint', msg: \`No file list, so only declared dependencies order them: Tasks \${noFiles.join(', ')}\` });
+
+  const check = plan.table ? checkTable(plan.table, tasks, edges) : null;
+  return { waves, wave, edges: [...edges.values()], problems, check };
+}
+
+// Whether task \`to\` waits on \`from\`, directly or through other tasks.
+function waitsOn(edges, to, from) {
+  const back = new Map();
+  for (const e of edges.values()) (back.get(e.to) || back.set(e.to, []).get(e.to)).push(e.from);
+  const stack = [to];
+  const seen = new Set();
+  while (stack.length) {
+    const x = stack.pop();
+    for (const p of back.get(x) || []) {
+      if (p === from) return true;
+      if (!seen.has(p)) { seen.add(p); stack.push(p); }
+    }
+  }
+  return false;
+}
+
+function checkTable(table, tasks, edges) {
+  const where = new Map(); // id -> { idx, pos, inOrder }
+  const found = [];
+  table.forEach((w, idx) => {
+    w.ids.forEach((id, pos) => {
+      if (where.has(id)) found.push({ level: 'error', msg: \`Task \${id} is in two waves (\${table[where.get(id).idx].wave} and \${w.wave})\` });
+      else where.set(id, { idx, pos, inOrder: w.inOrder });
+    });
+  });
+  for (const t of tasks) {
+    if (!where.has(t.id)) found.push({ level: 'error', msg: \`Task \${t.id} is in no wave of the plan's table\` });
+  }
+  for (const e of edges.values()) {
+    const a = where.get(e.from);
+    const b = where.get(e.to);
+    if (!a || !b) continue;
+    if (a.idx < b.idx) continue;
+    if (a.idx === b.idx && a.inOrder && a.pos < b.pos) continue;
+    // Two tasks that only share a file may merge in either order, as long as they are in
+    // different waves; a user stop is kept by the table's own order.
+    const sharedOnly = e.reasons.every((r) => r.startsWith('both edit'));
+    if (a.idx !== b.idx && sharedOnly) continue;
+    if (e.reasons.every((r) => r === 'user stop')) continue;
+    const hard = e.reasons.some((r) => !/^both edit|^uses .*(changes|from Task)|plan order|^names Task|sets up the project/.test(r));
+    const onlyShared = e.reasons.every((r) => r.startsWith('both edit'));
+    const label = table[b.idx].wave;
+    if (a.idx === b.idx && onlyShared) {
+      found.push({ level: 'warn', msg: \`Wave \${label}: Tasks \${e.from} and \${e.to} run together but \${e.reasons.join('; ')} (merge \${e.from} first, or split the file)\` });
+    } else if (!hard) {
+      found.push({ level: 'warn', msg: \`Wave \${label}: Task \${e.to} may need Task \${e.from} (\${e.reasons.join('; ')}), which is in wave \${table[a.idx].wave}; check, and add "Depends on: \${e.from}" if it does\` });
+    } else {
+      found.push({ level: 'error', msg: \`Wave \${label}: Task \${e.to} must wait for Task \${e.from} (\${e.reasons.join('; ')}), which is in wave \${table[a.idx].wave}\` });
+    }
+  }
+  return found;
+}
+
+function report(file, plan, res) {
+  const out = [];
+  const n = plan.tasks.length;
+  const widest = Math.max(...res.waves.map((w) => w.length));
+  out.push(\`\${path.basename(file)}: \${n} tasks in \${res.waves.length} waves (widest \${widest}).\`);
+  res.waves.forEach((w, i) => out.push(\`  Wave \${i + 1}: \${w.join(', ')}\`));
+  const waits = res.edges.filter((e) => res.wave.get(e.to) === res.wave.get(e.from) + 1);
+  if (waits.length) {
+    out.push('Why each task waits (the dependency that sets its wave):');
+    const byTo = new Map();
+    for (const e of waits) (byTo.get(e.to) || byTo.set(e.to, []).get(e.to)).push(e);
+    for (const [to, es] of byTo) {
+      out.push(\`  Task \${to}: \` + es.map((e) => \`after \${e.from} (\${e.reasons.join('; ')})\`).join('; '));
+    }
+  }
+  if (res.check) {
+    out.push(res.check.length ? "The plan's own wave table:" : "The plan's own wave table keeps every dependency.");
+    for (const p of res.check) out.push(\`  \${p.level.toUpperCase()} \${p.msg}\`);
+  }
+  for (const p of res.problems) out.push(\`\${p.level.toUpperCase()} \${p.msg}\`);
+  return out.join('\\n');
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  const args = process.argv.slice(2);
+  const file = args.find((a) => !a.startsWith('--'));
+  if (!file) {
+    console.error('Usage: node tools/plan-waves.mjs <plan.md> [--json]');
+    process.exit(2);
+  }
+  let plan;
+  try {
+    plan = parsePlan(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    console.error(\`plan-waves: \${file}: \${err.message}\`);
+    process.exit(2);
+  }
+  const res = analyse(plan);
+  if (args.includes('--json')) {
+    console.log(JSON.stringify({
+      tasks: plan.tasks.map((t) => ({ id: t.id, wave: res.wave.get(t.id), files: [...t.writes.keys()] })),
+      waves: res.waves,
+      edges: res.edges,
+      tableCheck: res.check,
+      problems: res.problems,
+    }, null, 2));
+  } else {
+    console.log(report(file, plan, res));
+  }
+  const bad = [...(res.check || []), ...res.problems].some((p) => p.level === 'error');
+  process.exit(bad ? 1 : 0);
+}
 `;
 }
 
@@ -2582,7 +3122,8 @@ One workflow for every repo (GitHub or GitLab), built from free, open-source par
 | Learning loop | \`compound-learnings\` skill, \`docs/LESSONS.md\`, \`docs/standards/\`, \`docs/adr/\` |
 | What was actually built, slice by slice | \`implementation-record\` skill, \`docs/implementation/\` |
 | Browsable documentation site | Zensical, built from \`docs/\` |
-| Checks (lint, format, types, tests, audit, SAST, secrets, architecture, drift, records, docs build) | \`tools/quality-gate.mjs\` |
+| Checks (lint, format, types, tests, changed-line coverage, audit, SAST, secrets, architecture, drift, records, docs build, CI workflows) | \`tools/quality-gate.mjs\` |
+| Which plan tasks can run at the same time | \`tools/plan-waves.mjs\` |
 | Git safety and push gating | \`.claude/hooks/git-safety.mjs\` |
 | Large-file read guard | \`.claude/hooks/read-guard.mjs\` |
 | Reset reminder, compaction instructions and restore | \`.claude/hooks/context-guard.mjs\` |
@@ -2677,13 +3218,13 @@ The git-safety hook enforces this for Claude: no commits, merges, cherry-picks o
 
 \`\`\`bash
 node tools/quality-gate.mjs            # full gate; on success records a push stamp
-node tools/quality-gate.mjs --quick    # lint, format, drift (seconds)
+node tools/quality-gate.mjs --quick    # lint, format, drift, tests the edit affects (seconds)
 node tools/quality-gate.mjs --only tests,types
 node tools/quality-gate.mjs --drift    # architecture drift report
 node tools/quality-gate.mjs --docs-build   # build the documentation site into site/
 \`\`\`
 
-Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable packages), \`dep-usage\` (deptry: imports missing from \`pyproject.toml\`, and declared packages nothing imports), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default), \`impl-record\` (source files changed on the branch with no change under \`docs/implementation/\`) and \`docs-build\` (the documentation site fails to build, or has a broken link). The last two run in the full gate and CI only, and start as warnings.
+Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`tests-changed\` (quick gate only: the tests the edit affects, with pytest-testmon), \`changed-coverage\` (lines changed since the base branch that no test runs, with diff-cover; warns below \`changedCoverage.failUnder\`, 80%), \`workflow-audit\` (zizmor on \`.github/workflows\`), \`deps\` (vulnerable packages), \`dep-usage\` (deptry: imports missing from \`pyproject.toml\`, and declared packages nothing imports), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default), \`impl-record\` (source files changed on the branch with no change under \`docs/implementation/\`) and \`docs-build\` (the documentation site fails to build, or has a broken link). \`impl-record\`, \`docs-build\`, \`changed-coverage\` and \`workflow-audit\` run in the full gate and CI only, and start as warnings.
 
 The \`read-guard\` hook denies Claude a whole-file Read of any text file above \`readGuard.maxKB\` (80 KB by default) and tells it to Grep for the section and Read with offset and limit instead. Images, PDFs and notebooks are exempt. Reads of \`*.parquet\` and \`*.sqlite\` are denied outright; inspect them with code.
 
@@ -2881,13 +3422,14 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v10.2.0  # setup-uv publishes no floating major tags
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
         with:
           version: "{{UV}}"
       - name: Install gitleaks
@@ -2903,13 +3445,15 @@ jobs:
   architecture:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
       - name: Build architecture diagrams (artifact, never committed)
         run: node tools/quality-gate.mjs --arch-build dist-arch
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: architecture-diagrams
           path: dist-arch
@@ -2919,16 +3463,18 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v10.2.0  # setup-uv publishes no floating major tags
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
         with:
           version: "{{UV}}"
       - name: Build documentation site (artifact, never committed or published)
         run: node tools/quality-gate.mjs --docs-build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: docs-site
           path: site
@@ -3005,7 +3551,7 @@ function TPL_CLAUDE_BLOCK() {
   return `## Hybrid workflow
 - Start any non-trivial task with the \`hybrid-workflow\` skill. Superpowers drives design → plan → TDD → review.
 - Before planning, read \`docs/LESSONS.md\`, then \`docs/standards/README.md\` and the standards files it routes to for this task.
-- Quality gate: \`node tools/quality-gate.mjs\` (full) or \`--quick\` (lint, format, drift). Settings: \`tools/quality-gate.config.json\`.
+- Quality gate: \`node tools/quality-gate.mjs\` (full) or \`--quick\` (lint, format, drift, tests the edit affects). Settings: \`tools/quality-gate.config.json\`.
 - Architecture: \`docs/architecture/*.c4\` (LikeC4). Keep it in sync with the \`architecture-sync\` skill. Decisions: \`docs/adr/\`.
 - Implementation records: \`docs/implementation/\` says what each slice built. Append a section after each task with the \`implementation-record\` skill.
 - Git: work on feature branches only. Push after the full gate passes on the committed state, as a separate \`git push\`. Open PRs/MRs but never merge them; the user merges. Never force-push.
@@ -3015,7 +3561,7 @@ function TPL_CLAUDE_BLOCK() {
 
 function TPL_CLAUDE_BLOCK_MIN() {
   return `## Workflow (minimal mode)
-- Quality gate: \`node tools/quality-gate.mjs\` (full) or \`--quick\` (lint, format). Settings: \`tools/quality-gate.config.json\`.
+- Quality gate: \`node tools/quality-gate.mjs\` (full) or \`--quick\` (lint, format, tests the edit affects). Settings: \`tools/quality-gate.config.json\`.
 - Git: work on feature branches only. Push after the full gate passes on the committed state, as a separate \`git push\`. Open PRs/MRs but never merge them; the user merges. Never force-push.
 - Python: use \`uv\` for environments and running tools (\`uv add\`, \`uv run\`). Never \`pip install\` into the system interpreter.
 - Other standards: \`docs/standards/README.md\` lists which domain files apply to a task.

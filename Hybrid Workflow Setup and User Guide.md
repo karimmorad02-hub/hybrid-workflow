@@ -189,7 +189,9 @@ Start any non-trivial task by asking Claude to use the `hybrid-workflow` skill (
 
 **Cache and context per agent.** A subagent's prompt cache lives five minutes, even on a subscription. Every agent keeps that default (`cacheTtl: 5m` in the gate config). An hour costs more to write on every token and pays only when an agent pauses for over five minutes; in one repository's implementers the premium (about $49) was larger than the re-writes it avoided after 50 long pauses (about $24), so use `1h` only for a role whose agents really pause that long. `plan-checker`, `security-reviewer` and `ml-correctness-reviewer` start without the `CLAUDE.md` hierarchy (`omitClaudeMd`), because they read their inputs from named files. Both settings need a recent Claude Code (2.1.248 and 2.1.271); older versions ignore them without a warning.
 
-**Plan check.** Before execution starts, the `plan-checker` agent reads the plan with fresh eyes and confirms that every file, function, table, config key and command the plan cites as existing does exist as stated. It reports only mismatches. Reviewers are given the recorded decisions that apply (a decision register, ADRs) and do not re-open them.
+**Plan check.** Before execution starts, the `plan-checker` agent reads the plan with fresh eyes and confirms that every file, function, table, config key and command the plan cites as existing does exist as stated. It reports only mismatches. It also runs `tools/plan-waves.mjs` on the plan and reports what that finds. Reviewers are given the recorded decisions that apply (a decision register, ADRs) and do not re-open them.
+
+**Parallel waves.** `node tools/plan-waves.mjs <plan>` (full mode) reads each task's `**Files:**` list and its `Depends on:` and `Consumes:` lines, and groups the tasks into waves: every task in a wave can start once the earlier waves are merged. A later task waits for an earlier one when it says so, when both edit the same file, when it uses a file or a name the earlier task creates, when it names the earlier task and has no `Depends on:` line, when the earlier task sets up the project, or when the earlier task is a user stop. A task with no file list and no `Depends on:` line keeps its place in plan order. When the plan has its own `| Wave | Tasks |` table, the tool checks it: a task left out of the table, or one placed beside a task it must wait for, is an ERROR (exit code 1); two tasks that edit one file in the same wave, and waits it can only guess at from names, are warnings. `--json` prints the same as JSON. When the check shows no ERROR, Claude may run the tasks of one wave at once, each as a `task-implementer` in its own git worktree, at most three at a time unless you say otherwise. Each task is reviewed on its own branch, the branches are merged in task order with the quick gate after each merge, and a task that reads real data or is a user stop runs on its own. On 13 plans from one repository, 203 tasks fitted in 126 waves; one plan's hand-written wave table had left out four tasks added after it was written.
 
 **Plans and runs.** The plan's header states how it will be executed (inline or with subagents), and Claude asks before changing that. The plan also names, for each task, the exact command that runs the tests covering it; the implementer runs those while iterating, and the reviewer is handed every test file that existed before the task and was changed by it, because a weakened or deleted assertion is how an agent makes a test pass. The plan also marks the tasks that read or map real data; those are run against the real data, with the spec's own reconciliation checks, before review. Runs longer than a few minutes start in the background with a log file, and time estimates quote a measured duration or say that none exists.
 
@@ -203,7 +205,7 @@ One script, `tools/quality-gate.mjs`, runs the same checks locally, in Claude Co
 
 ```bash
 node tools/quality-gate.mjs                 # full gate (10–50 s); records a push stamp on success
-node tools/quality-gate.mjs --quick         # lint, format, drift, ignored sources, context budget (about 1–3 s)
+node tools/quality-gate.mjs --quick         # lint, format, drift, ignored sources, context budget, tests the edit affects (seconds)
 node tools/quality-gate.mjs --only tests,types
 node tools/quality-gate.mjs --drift         # architecture drift report only
 node tools/quality-gate.mjs --docs-build    # build the documentation site into site/
@@ -215,6 +217,8 @@ node tools/quality-gate.mjs --docs-build    # build the documentation site into 
 | `format` | ruff | Formatting drift |
 | `types` | mypy | Type errors |
 | `tests` | pytest | Failing tests; warns when none are collected |
+| `tests-changed` | pytest-testmon | In the quick gate only: failing tests among those the edit affects |
+| `changed-coverage` | pytest-cov, diff-cover | Lines changed since the base branch that no test runs |
 | `deps` | pip-audit | Packages with known vulnerabilities |
 | `dep-usage` | deptry | Imports missing from `pyproject.toml`, and declared packages nothing imports |
 | `sast` | bandit | Insecure code patterns |
@@ -226,10 +230,17 @@ node tools/quality-gate.mjs --docs-build    # build the documentation site into 
 | `context-budget` | built in | Warns when `CLAUDE.md`, its `@` imports and unscoped `.claude/rules` files exceed `contextBudget.maxKB` (30 KB) |
 | `impl-record` | built in | Source files changed on the branch with no change under `docs/implementation/` |
 | `docs-build` | Zensical | A documentation site that fails to build, or has a broken link |
+| `workflow-audit` | zizmor | Risky GitHub Actions workflows: actions not pinned to a commit, credentials kept after checkout, injection through untrusted input |
 
-`impl-record` and `docs-build` run in the full gate and CI only, and start as warnings.
+`impl-record`, `docs-build`, `changed-coverage` and `workflow-audit` run in the full gate and CI only, and start as warnings. `tests-changed` runs in the quick gate only, because the full gate runs every test.
 
 Each check has a level in `tools/quality-gate.config.json`: `error` blocks, `warn` reports, `off` skips. New repos start strict; repos with existing code start lenient (lint, format, types and security scan as warnings) so they do not fail on day one. Tighten levels as the code improves. Tool versions are pinned in the same file, and re-running the installer adds new checks to an existing config without changing your levels.
+
+`tests-changed` runs only the tests that depend on the code changed since its last run, and skips the rest. It keeps that record in `.testmondata` (ignored by git), so the first run in a new checkout or worktree runs every test. In one synthetic suite of 100 tests, the full run took 5.7 s and the run after a one-line edit 0.5 s (5 tests); an edit to a comment ran none. It starts at the same level as `lint` (an error in new repos, a warning in existing ones). Re-running the installer adds it to an existing config, but runs it in the quick gate only once you add `"tests-changed"` to `quick`, because it changes how long the implementer gate takes.
+
+`changed-coverage` runs the tests with coverage, then diff-cover against the base branch, and warns when less than `changedCoverage.failUnder` (80%) of the changed lines run under a test. It skips the test run when there is no Python change. When the `tests` check writes `.coverage.xml` in the same run, it reuses that file; otherwise it runs the tests once more. To run them once, set the `tests` command to `changedCoverage.testCmd`.
+
+`workflow-audit` runs zizmor offline on `.github/workflows`, and is skipped where there is none. The CI workflow the installer writes pins every action to a commit, with its version in a comment, and checks out without keeping credentials, so it passes this check.
 
 `dep-usage` starts as a warning. deptry runs in the project's environment, so it knows which module each installed package provides. When a package's import name differs from its name and the package is not installed, map it under `[tool.deptry] package_module_name_map` in `pyproject.toml`, and list packages that are only loaded indirectly (such as Kaleido for Plotly) under `per_rule_ignores`.
 
@@ -364,7 +375,7 @@ Re-run the installer any time; it is idempotent. It refreshes the files it manag
 
 | Managed (refreshed every run) | Owned (created once) |
 | --- | --- |
-| `tools/quality-gate.mjs`, `tools/pilot-report.mjs` | `tools/quality-gate.config.json` (new keys merged in) |
+| `tools/quality-gate.mjs`, `tools/plan-waves.mjs`, `tools/pilot-report.mjs` | `tools/quality-gate.config.json` (new keys merged in) |
 | `.claude/hooks/*.mjs` | `docs/standards/*.md`, `docs/LESSONS.md`, `docs/adr/*` |
 | `.claude/skills/{hybrid-workflow, architecture-sync, compound-learnings, implementation-record}` | `docs/architecture/model.c4` |
 | | `docs/implementation/*`, `zensical.toml`, `docs/index.md` |
@@ -467,7 +478,8 @@ Two follow-ups for AIC:
 | `--force` | Regenerate owned files that already exist |
 | `--help` | Show all options |
 | `node tools/quality-gate.mjs` | Full gate; records the push stamp on success |
-| `node tools/quality-gate.mjs --quick` | Fast checks before each commit, including the context budget |
+| `node tools/quality-gate.mjs --quick` | Fast checks before each commit, including the context budget and the tests the edit affects |
+| `node tools/plan-waves.mjs <plan>` | Group a plan's tasks into waves that can run at the same time, and check its wave table |
 | `node tools/quality-gate.mjs --only a,b` | Run selected checks |
 | `node tools/quality-gate.mjs --drift` | Architecture drift report |
 | `node tools/quality-gate.mjs --docs-build` | Build the documentation site into `site/` |
