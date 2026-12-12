@@ -216,6 +216,7 @@ node tools/quality-gate.mjs --docs-build    # build the documentation site into 
 | `types` | mypy | Type errors |
 | `tests` | pytest | Failing tests; warns when none are collected |
 | `deps` | pip-audit | Packages with known vulnerabilities |
+| `dep-usage` | deptry | Imports missing from `pyproject.toml`, and declared packages nothing imports |
 | `sast` | bandit | Insecure code patterns |
 | `secrets` | gitleaks | Keys, tokens and passwords in commits |
 | `architecture` | LikeC4 | Invalid architecture model |
@@ -230,11 +231,15 @@ node tools/quality-gate.mjs --docs-build    # build the documentation site into 
 
 Each check has a level in `tools/quality-gate.config.json`: `error` blocks, `warn` reports, `off` skips. New repos start strict; repos with existing code start lenient (lint, format, types and security scan as warnings) so they do not fail on day one. Tighten levels as the code improves. Tool versions are pinned in the same file, and re-running the installer adds new checks to an existing config without changing your levels.
 
+`dep-usage` starts as a warning. deptry runs in the project's environment, so it knows which module each installed package provides. When a package's import name differs from its name and the package is not installed, map it under `[tool.deptry] package_module_name_map` in `pyproject.toml`, and list packages that are only loaded indirectly (such as Kaleido for Plotly) under `per_rule_ignores`.
+
 In full and minimal mode, a hook also formats every Python file Claude edits and shows it any remaining lint error immediately.
 
 The read-guard hook stops Claude from reading a whole text file larger than `readGuard.maxKB` (80 KB by default). Claude is told to Grep for the section it needs and Read that part with offset and limit. Images, PDFs and notebooks are exempt. `.claude/settings.json` blocks reads of `*.parquet` and `*.sqlite` entirely; inspect those with code. Both thresholds live in the gate config, and re-running the installer adds them to an existing config.
 
 The context-guard hook does three things. When the main conversation passes the reset budget, it tells Claude to finish the step in hand, write the resume note and ask you to run `/clear`. Before a compaction it tells the summary what to keep: the branch and last commit, the plan and spec paths, the task in hand, open findings and your decisions. After a compaction it gives Claude the git state, the resume note that states the current branch as its own (or the list of notes when none does), the newest ledger, and the list of path-scoped rules, because a compaction does not restore those rules until a matching file is read again. Keep a rule that must always hold in `CLAUDE.md` or in a rule file without `paths`.
+
+The format, read-guard and context-guard hooks work on the checkout Claude is in. Inside a git worktree they use the worktree's gate, config, branch and resume notes, not those of the folder the session started in.
 
 ## Git rules: pushing and merging
 

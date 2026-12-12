@@ -39,6 +39,7 @@ const PINS = {
   mypy: '2.4.0',
   pytest: '9.1.1',
   'pip-audit': '2.10.1',
+  deptry: '0.25.1',
   bandit: '1.9.4',
   zensical: '0.0.73',
 };
@@ -769,6 +770,7 @@ if (!GLOBAL) {
       deps: exists('pyproject.toml') || !exists('requirements.txt')
         ? { level: 'warn', when: 'python', requires: 'pyproject.toml', cmd: 'uv run --with pip-audit=={pip-audit} pip-audit', install: uvHint }
         : { level: 'warn', when: 'python', requires: 'requirements.txt', cmd: 'uvx pip-audit@{pip-audit} -r requirements.txt', install: uvHint },
+      'dep-usage': { level: 'warn', when: 'python', requires: 'pyproject.toml', cmd: 'uv run --with deptry=={deptry} deptry . --extend-exclude docs', install: uvHint },
       sast: { level: 'warn', when: 'python', cmd: 'uvx bandit@{bandit} -r {src} -ll -q -x ./.venv,./tests,./node_modules', install: uvHint },
       secrets: { level: 'error', cmd: 'gitleaks git --no-banner --redact -v {range}', install: 'https://github.com/gitleaks/gitleaks#installing' },
       architecture: { level: 'error', requires: 'docs/architecture', cmd: 'npx -y likec4@{likec4} validate docs/architecture' },
@@ -1684,7 +1686,12 @@ try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.
 const file = input?.tool_input?.file_path;
 if (!file || !/\\.pyi?$/.test(file)) process.exit(0);
 
-const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// The checkout Claude works in. CLAUDE_PROJECT_DIR stays at the folder the session started
+// in, so inside a git worktree it names the main checkout. The hook input's cwd follows the
+// worktree, and git turns it into that checkout's root even from a subfolder.
+const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : start;
 const gate = path.join(root, 'tools', 'quality-gate.mjs');
 if (!fs.existsSync(gate)) process.exit(0);
 
@@ -1704,6 +1711,7 @@ function TPL_HOOK_READ() {
 // Claude to Grep for the section it needs, then Read it with offset/limit. Reads that
 // already pass offset or limit go through, as do images, PDFs and notebooks.
 // Threshold: readGuard.maxKB in tools/quality-gate.config.json (default 80).
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -1714,7 +1722,12 @@ const file = args.file_path;
 if (!file || args.offset != null || args.limit != null) process.exit(0);
 if (/\\.(png|jpe?g|gif|webp|bmp|pdf|ipynb)$/i.test(file)) process.exit(0);
 
-const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// The checkout Claude works in. CLAUDE_PROJECT_DIR stays at the folder the session started
+// in, so inside a git worktree it names the main checkout. The hook input's cwd follows the
+// worktree, and git turns it into that checkout's root even from a subfolder.
+const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : start;
 let maxKB = 80;
 try {
   const cfg = JSON.parse(fs.readFileSync(path.join(root, 'tools', 'quality-gate.config.json'), 'utf8'));
@@ -1874,13 +1887,18 @@ function TPL_HOOK_CONTEXT() {
 //     current branch as its own, and the path-scoped rules, which a compaction does not restore.
 //
 // The hook only adds context. It never blocks: an error is written to stderr and it exits 0.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 let input = {};
 try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
-const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// The checkout Claude works in. CLAUDE_PROJECT_DIR stays at the folder the session started
+// in, so inside a git worktree it names the main checkout. The hook input's cwd follows the
+// worktree, and git turns it into that checkout's root even from a subfolder.
+const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : start;
 const event = input.hook_event_name;
 const TAIL_BYTES = 2 * 1024 * 1024;
 
@@ -2665,7 +2683,7 @@ node tools/quality-gate.mjs --drift    # architecture drift report
 node tools/quality-gate.mjs --docs-build   # build the documentation site into site/
 \`\`\`
 
-Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable packages), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default), \`impl-record\` (source files changed on the branch with no change under \`docs/implementation/\`) and \`docs-build\` (the documentation site fails to build, or has a broken link). The last two run in the full gate and CI only, and start as warnings.
+Checks: \`lint\`, \`format\`, \`types\`, \`tests\`, \`deps\` (vulnerable packages), \`dep-usage\` (deptry: imports missing from \`pyproject.toml\`, and declared packages nothing imports), \`sast\` (bandit), \`secrets\` (gitleaks), \`architecture\` (LikeC4), \`drift\`, \`except-hygiene\` (exceptions swallowed without logging or re-raising), \`ignored-sources\` (code hidden by \`.gitignore\`, e.g. a \`data/\` entry whose \`!data/**/*.py\` negation git can never reach), \`context-budget\` (warns when \`CLAUDE.md\`, its \`@\` imports and unscoped \`.claude/rules\` files exceed \`contextBudget.maxKB\`, 30 KB by default), \`impl-record\` (source files changed on the branch with no change under \`docs/implementation/\`) and \`docs-build\` (the documentation site fails to build, or has a broken link). The last two run in the full gate and CI only, and start as warnings.
 
 The \`read-guard\` hook denies Claude a whole-file Read of any text file above \`readGuard.maxKB\` (80 KB by default) and tells it to Grep for the section and Read with offset and limit instead. Images, PDFs and notebooks are exempt. Reads of \`*.parquet\` and \`*.sqlite\` are denied outright; inspect them with code.
 
@@ -2779,7 +2797,7 @@ This repository uses the hybrid AI-assisted workflow described in \`docs/workflo
 - [ ] \`docs/architecture/*.c4\` is updated if you added or changed a service, datastore, external system, or communication path (otherwise add \`[arch-ok]\` to a commit message).
 - [ ] An ADR in \`docs/adr/\` records any decision with real alternatives.
 - [ ] Code follows \`docs/standards/\` (\`README.md\` says which files apply).
-- [ ] New dependencies are necessary, correctly spelled, and locked in \`uv.lock\`.
+- [ ] New dependencies are necessary, correctly spelled, and locked in \`uv.lock\` (gate check \`dep-usage\` lists undeclared and unused ones).
 
 ## Branches, pushing and merging
 
