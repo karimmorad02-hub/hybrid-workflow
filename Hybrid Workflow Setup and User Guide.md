@@ -216,6 +216,7 @@ node tools/quality-gate.mjs --docs-build    # build the documentation site into 
 | `types` | mypy | Type errors |
 | `tests` | pytest | Failing tests; warns when none are collected |
 | `deps` | pip-audit | Packages with known vulnerabilities |
+| `dep-usage` | deptry | Imports missing from `pyproject.toml`, and declared packages nothing imports |
 | `sast` | bandit | Insecure code patterns |
 | `secrets` | gitleaks | Keys, tokens and passwords in commits |
 | `architecture` | LikeC4 | Invalid architecture model |
@@ -229,6 +230,8 @@ node tools/quality-gate.mjs --docs-build    # build the documentation site into 
 `impl-record` and `docs-build` run in the full gate and CI only, and start as warnings.
 
 Each check has a level in `tools/quality-gate.config.json`: `error` blocks, `warn` reports, `off` skips. New repos start strict; repos with existing code start lenient (lint, format, types and security scan as warnings) so they do not fail on day one. Tighten levels as the code improves. Tool versions are pinned in the same file, and re-running the installer adds new checks to an existing config without changing your levels.
+
+`dep-usage` starts as a warning. deptry runs in the project's environment, so it knows which module each installed package provides. When a package's import name differs from its name and the package is not installed, map it under `[tool.deptry] package_module_name_map` in `pyproject.toml`, and list packages that are only loaded indirectly (such as Kaleido for Plotly) under `per_rule_ignores`.
 
 In full and minimal mode, a hook also formats every Python file Claude edits and shows it any remaining lint error immediately.
 
