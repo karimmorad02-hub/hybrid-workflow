@@ -116,6 +116,7 @@ test('the skill and the manual tell Claude about the markers and the hook', () =
 const PLAN = [
   '# Plan', '', '### Task 1: Loaders', '', '### Task 2: Leak-safe features [hard]', 'Why hard: leakage.', '',
   '### Task 3: Cutoffs **[opus]**', '', '### Task 8: Plain', '', '### Task 8b: Units [hard]', 'Why hard: units.', '',
+  '### Task 9: Reserves **[hard → opus]**', 'Why hard: solver logic.', '', '### Task 10: Hardware [hardware]', '',
 ].join('\n');
 
 function planRepo({ plan = PLAN, planPath = 'docs/superpowers/plans/p.md', write = true } = {}) {
@@ -146,6 +147,12 @@ test('a task the plan marks [hard] or [opus] passes, including ids like 8b', () 
   allowed(dispatch(repo, opus('Implement Task 2 [hard]')));
   allowed(dispatch(repo, opus('Implement Task 3 [hard]')));
   allowed(dispatch(repo, opus('Implement Task 8b [hard]')));
+});
+
+test('a mark with more text after hard, such as [hard → opus], passes; [hardware] does not', () => {
+  const repo = planRepo();
+  allowed(dispatch(repo, opus('Implement Task 9 [hard]')));
+  denied(dispatch(repo, opus('Implement Task 10 [hard]')));
 });
 
 test('Task 8 is not satisfied by the heading of Task 8b', () => {
